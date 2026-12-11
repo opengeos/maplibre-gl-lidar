@@ -197,6 +197,8 @@ const DEFAULT_OPTIONS: Required<StreamingLoaderOptions> = {
  */
 export class EptStreamingLoader {
   private _baseUrl: string;
+  /** Query string of the given URL, such as an access token, with its `?` */
+  private _query: string;
   private _options: Required<StreamingLoaderOptions>;
   private _metadata: EptMetadata | null = null;
 
@@ -262,10 +264,11 @@ export class EptStreamingLoader {
    * @param options - Streaming options
    */
   constructor(eptUrl: string, options?: StreamingLoaderOptions) {
-    // Normalize base URL (remove trailing /ept.json if present)
-    this._baseUrl = eptUrl.endsWith('/ept.json')
-      ? eptUrl.slice(0, -9)
-      : eptUrl.replace(/\/$/, '');
+    // Normalize base URL (remove trailing /ept.json if present). The query is
+    // set aside and put back on every file requested.
+    const [, path, query = ''] = /^([^?#]*)(\?[^#]*)?/.exec(eptUrl)!;
+    this._baseUrl = path.replace(/\/ept\.json$/, '').replace(/\/$/, '');
+    this._query = query;
     this._options = { ...DEFAULT_OPTIONS, ...options };
   }
 
@@ -283,7 +286,7 @@ export class EptStreamingLoader {
   }> {
     // Fetch and parse ept.json
     try {
-      const response = await fetch(`${this._baseUrl}/ept.json`);
+      const response = await fetch(`${this._baseUrl}/ept.json${this._query}`);
       if (!response.ok) {
         throw new Error(`Failed to fetch ept.json: ${response.status} ${response.statusText}`);
       }
@@ -642,7 +645,7 @@ export class EptStreamingLoader {
   private async _loadHierarchy(key: string): Promise<void> {
     if (this._hierarchyCache.has(key) || this._hierarchyLoading.has(key)) return;
 
-    const url = `${this._baseUrl}/ept-hierarchy/${key}.json`;
+    const url = `${this._baseUrl}/ept-hierarchy/${key}.json${this._query}`;
     this._hierarchyLoading.add(key);
     try {
       const response = await fetch(url);
@@ -882,7 +885,7 @@ export class EptStreamingLoader {
    */
   private _getDataUrl(key: string): string {
     const ext = this._metadata?.dataType === 'binary' ? 'bin' : 'laz';
-    return `${this._baseUrl}/ept-data/${key}.${ext}`;
+    return `${this._baseUrl}/ept-data/${key}.${ext}${this._query}`;
   }
 
   /**

@@ -172,19 +172,20 @@ export class TileSet {
       }
       entry.handle = handle;
       if (this._paused) handle.setPaused(true);
-      if (share !== this._share) this._applyShare();
+      // Resizing can drop loaded points, so while paused it waits for resume.
+      if (share !== this._share && !this._paused) this._applyShare();
       if (!this._started) this._startWhenReady();
       else if (!this._paused) handle.stream();
       this._notifyChange();
     } catch (err) {
-      if (this._destroyed) return;
+      // A request the view has moved on from says nothing about the current one.
+      if (this._destroyed || this._entries.get(index) !== entry) return;
       this._failed.add(index);
       this._host.onTileError(
         this._tiles[index],
         err instanceof Error ? err : new Error(String(err))
       );
       // Give the slot to the next tile in view.
-      if (this._entries.get(index) !== entry) return;
       this._entries.delete(index);
       if (this._view) this.update(this._view);
     }

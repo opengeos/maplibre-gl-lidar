@@ -6,6 +6,7 @@ import type {
   LidarControlEventHandler,
   LidarEventData,
   PointCloudInfo,
+  PointCloudBounds,
   TileSetLoadOptions,
   ColorScheme,
   CopcLoadingMode,
@@ -154,7 +155,7 @@ export class LidarControl implements IControl {
   /** Virtual point clouds; their tiles' loaders are in the maps above. */
   private _tileSets: Map<
     string,
-    { tileSet: TileSet; tiles: VpcTile[]; openIndices?: Set<number> }
+    { tileSet: TileSet; tiles: VpcTile[]; openIndices?: Set<number>; zRange?: [number, number] }
   > = new Map();
   private _viewportManagers: Map<string, ViewportManager> = new Map();
   private _copcViewportRequestIds: Map<string, number> = new Map();
@@ -1281,12 +1282,13 @@ export class LidarControl implements IControl {
         id,
         name,
         pointCount: tiles.reduce((sum, tile) => sum + (tile.pointCount ?? 0), 0),
-        // Heights are unknown until tile headers are read.
+        // Heights are unknown until tile headers are read. `maxX` is past 180
+        // when the set crosses the antimeridian.
         bounds: {
           minX: west,
           minY: south,
           minZ: 0,
-          maxX: Math.min(east, 180),
+          maxX: east,
           maxY: north,
           maxZ: 0,
         },
@@ -1382,6 +1384,7 @@ export class LidarControl implements IControl {
       loader.destroy();
       throw err;
     }
+    this._addTileHeights(setId, header.bounds);
 
     // Each tile picks its own octree depth from its own spacing.
     const viewports = this._map
@@ -1426,7 +1429,17 @@ export class LidarControl implements IControl {
         if (resized) void loader.loadQueuedNodes();
         return resized;
       },
-      setPaused: (paused) => loader.setPaused(paused),
+      setPaused: (paused) => {
+        loader.setPaused(paused);
+        if (!paused) return;
+        // As for a standalone cloud: a viewport update still in flight must
+        // not go on to evict or reset loaded points.
+        const requestIds =
+          loader instanceof EptStreamingLoader
+            ? this._eptViewportRequestIds
+            : this._copcViewportRequestIds;
+        requestIds.set(tileId, (requestIds.get(tileId) ?? 0) + 1);
+      },
       isLoading: () => loader.isLoading(),
       close: () => {
         loader.destroy();
@@ -1438,6 +1451,26 @@ export class LidarControl implements IControl {
         this._pointCloudManager?.removePointCloud(tileId);
       },
     };
+  }
+
+  /**
+   * Widens a tile set's raw elevation range with one tile's header, for the
+   * elevation filter and the metadata panel.
+   */
+  private _addTileHeights(setId: string, { minZ, maxZ }: PointCloudBounds): void {
+    const entry = this._tileSets.get(setId);
+    if (!entry) return;
+    const [low, high] = entry.zRange ?? [Infinity, -Infinity];
+    if (minZ >= low && maxZ <= high) return;
+    entry.zRange = [Math.min(low, minZ), Math.max(high, maxZ)];
+    const [nextMin, nextMax] = entry.zRange;
+
+    this.setState({
+      pointClouds: this._state.pointClouds.map((pc) =>
+        pc.id === setId ? { ...pc, bounds: { ...pc.bounds, minZ: nextMin, maxZ: nextMax } } : pc
+      ),
+    });
+    this._panelBuilder?.updateState(this._state);
   }
 
   /** Gives a whole tile set one elevation offset. */
@@ -1495,8 +1528,8 @@ export class LidarControl implements IControl {
     const entry = this._tileSets.get(id);
     if (!entry) return;
     this._tileSets.delete(id);
-    entry.tileSet.destroy();
     this._pointCloudManager?.removePointCloud(id);
+    entry.tileSet.destroy();
     this._deckOverlay?.removeLayer(`tileset-${id}-footprints`);
   }
 
@@ -2538,8 +2571,10 @@ export class LidarControl implements IControl {
     }
 
     // Validate coordinates are in valid lat/lng range
+    // `maxX` is past 180 for a tile set that crosses the antimeridian.
     if (Math.abs(bounds.minY) > 90 || Math.abs(bounds.maxY) > 90 ||
-        Math.abs(bounds.minX) > 180 || Math.abs(bounds.maxX) > 180) {
+        Math.abs(bounds.minX) > 180 || bounds.maxX < -180 ||
+        bounds.maxX - bounds.minX > 360) {
       console.error('Cannot fly to point cloud: coordinates are not in WGS84 range', bounds);
       return;
     }

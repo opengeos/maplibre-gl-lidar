@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CopcStreamingLoader,
+  EptStreamingLoader,
   LidarControl,
   PointCloudManager,
   isStreamedPointCloudUrl,
@@ -184,6 +185,19 @@ describe('TileSet', () => {
     expect(live().some((handle) => handle.index === 2 && handle.streamed > 0)).toBe(false);
   });
 
+  it('ignores the failure of a request the view has moved on from', async () => {
+    const { set, pending, settle, live, onTileError } = setup({ maxOpenTiles: 1 });
+    set.update(view(0.4, 0.6));
+    set.update(view(8.4, 8.6));
+    set.update(view(0.4, 0.6));
+    const stale = pending.splice(0, 1)[0];
+    stale.reject(new Error('timed out'));
+    await settle();
+
+    expect(onTileError).not.toHaveBeenCalled();
+    expect(live().filter((handle) => handle.streamed > 0).map((handle) => handle.index)).toEqual([0]);
+  });
+
   it('meets a view that is unwrapped past the antimeridian', async () => {
     const opened: number[] = [];
     const set = new TileSet(
@@ -261,6 +275,38 @@ describe('PointCloudManager groups', () => {
     expect(manager.getLastComputedBounds()!.min).toBeGreaterThan(90);
   });
 
+  it('recolors the rest when a member is removed', () => {
+    const { manager, color } = setupManager();
+    manager.updateGroupMember('set', 'a', cloud([0, 10, 20]));
+    const alone = color('a', 2);
+    manager.updateGroupMember('set', 'b', cloud([100, 200, 300]));
+    expect(color('a', 2)).not.toEqual(alone);
+
+    manager.removePointCloud('b');
+
+    expect(color('a', 2)).toEqual(alone);
+  });
+
+  it('keeps the one absolute endpoint that is set', () => {
+    const { manager } = setupManager();
+    manager.setColorRange({ mode: 'absolute', absoluteMin: -50 });
+    manager.updateGroupMember('set', 'a', cloud([0, 10]));
+    manager.updateGroupMember('set', 'b', cloud([20, 30]));
+
+    expect(manager.getLastComputedBounds()).toEqual({ min: -50, max: 30 });
+  });
+
+  it('goes by elevation for intensity coloring when there are no intensities', () => {
+    const { manager } = setupManager();
+    manager.setColorScheme('intensity');
+    manager.updateGroupMember('set', 'a', {
+      ...cloud([100, 200]),
+      intensities: new Float32Array(2),
+    });
+
+    expect(manager.getLastComputedBounds()!.min).toBeGreaterThan(90);
+  });
+
   it('acts as one cloud for visibility, opacity and removal', () => {
     const { manager, layers, layer } = setupManager();
     manager.updateGroupMember('set', 'a', cloud([0, 1]));
@@ -305,6 +351,22 @@ describe('streaming loader point budget', () => {
     expect(loader.setPointBudget(1)).toBe(true);
     expect(internals._totalLoadedPoints).toBe(0);
     expect(internals._positions).toHaveLength(3);
+  });
+});
+
+describe('EPT URLs with a query', () => {
+  it('puts the query on the files, not in the path', async () => {
+    const fetch = vi.fn(async (_url: string) => new Response(null, { status: 404 }));
+    vi.stubGlobal('fetch', fetch);
+    for (const url of ['https://example.com/d/ept.json?sig=a/b', 'https://example.com/d/ept.json']) {
+      await expect(new EptStreamingLoader(url).initialize()).rejects.toThrow('404');
+    }
+    vi.unstubAllGlobals();
+
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      'https://example.com/d/ept.json?sig=a/b',
+      'https://example.com/d/ept.json',
+    ]);
   });
 });
 
@@ -382,6 +444,7 @@ describe('LidarControl tile sets', () => {
 
     expect(initialize).toHaveBeenCalledTimes(2);
     expect(control.getState().zOffset).toBe(-250);
+    expect(control.getPointClouds()[0].bounds).toMatchObject({ minZ: 250, maxZ: 300 });
     expect(footprints()!.props.data).toHaveLength(0);
     expect(control.isStreaming(info.id)).toBe(true);
 
@@ -437,6 +500,33 @@ describe('LidarControl tile sets', () => {
     await new Promise((r) => setTimeout(r, 0));
 
     expect(internals._streamingLoaders.size).toBe(1);
+  });
+
+  it('invalidates the tiles viewport requests on pause', async () => {
+    const { control } = setupControl(15);
+    const info = await control.loadPointCloudTileSet(LIST);
+    await new Promise((r) => setTimeout(r, 0));
+    const ids = (control as unknown as { _copcViewportRequestIds: Map<string, number> })
+      ._copcViewportRequestIds;
+    const before = [...ids.values()];
+
+    control.pauseStreaming(info.id);
+
+    expect([...ids.values()]).toEqual(before.map((value) => value + 1));
+  });
+
+  it('keeps the unwrapped east edge of a set across the antimeridian', async () => {
+    const { control } = setupControl(8);
+    const fitBounds = vi.fn();
+    (control as unknown as { _map: { fitBounds: unknown } })._map.fitBounds = fitBounds;
+
+    const info = await control.loadPointCloudTileSet([
+      { href: 'https://example.com/a.copc.laz', bbox: [179.9, 0, -179.9, 1] },
+    ]);
+    control.flyToPointCloud(info.id);
+
+    expect(info.bounds.maxX).toBeCloseTo(180.1);
+    expect(fitBounds.mock.calls[0][0][1][0]).toBeCloseTo(180.1);
   });
 
   it('reports an unreadable list as a load error', async () => {

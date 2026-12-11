@@ -100,7 +100,15 @@ export class PointCloudManager {
     data: PointCloudData,
     override: PointCloudStyleOverride | null,
   ): Uint8Array {
-    const shared = this._groups.get(this._groupOf.get(id) ?? '')?.bounds;
+    const group = this._groups.get(this._groupOf.get(id) ?? '');
+    // An intensity range means nothing to a member colored by elevation for
+    // want of intensities.
+    const unshared =
+      !!group &&
+      (override?.colorScheme ?? this._options.colorScheme) === 'intensity' &&
+      !data.hasIntensity &&
+      this._groupHasIntensity(group);
+    const shared = unshared ? undefined : group?.bounds;
     const result = this._colorProcessor.getColorsWithBounds(
       data,
       override?.colorScheme ?? this._options.colorScheme,
@@ -230,8 +238,9 @@ export class PointCloudManager {
   removePointCloud(id: string): void {
     const group = this._groups.get(id);
     if (group) {
-      for (const memberId of [...group.members]) this.removePointCloud(memberId);
+      // Dropped first, so the members left are not recolored one by one.
       this._groups.delete(id);
+      for (const memberId of [...group.members]) this.removePointCloud(memberId);
       return;
     }
     const groupId = this._groupOf.get(id);
@@ -248,6 +257,14 @@ export class PointCloudManager {
     }
     this._pointClouds.delete(id);
     if (this._globalColorBounds.delete(id)) this._reselectBounds();
+
+    const owner = groupId === undefined ? undefined : this._groups.get(groupId);
+    if (owner && this._refreshGroupBounds(owner)) {
+      for (const memberId of owner.members) {
+        this._recolor(memberId);
+        this._createLayer(memberId);
+      }
+    }
   }
 
   /**
@@ -312,6 +329,20 @@ export class PointCloudManager {
     });
 
     // Recolor the other members only when the shared bounds really move.
+    const moved = this._refreshGroupBounds(group);
+    for (const id of moved ? group.members : [memberId]) {
+      this._recolor(id);
+      this._createLayer(id);
+    }
+  }
+
+  /**
+   * Recomputes a group's shared bounds, keeping the old ones while they are
+   * within 2% of the new.
+   *
+   * @returns Whether they moved, so every member needs new colors
+   */
+  private _refreshGroupBounds(group: PointCloudGroup): boolean {
     const previous = group.bounds;
     const next = this._computeGroupBounds(group);
     const tolerance = previous ? (previous.max - previous.min) * 0.02 : 0;
@@ -321,11 +352,11 @@ export class PointCloudManager {
       Math.abs(next.min - previous.min) > tolerance ||
       Math.abs(next.max - previous.max) > tolerance;
     if (moved) group.bounds = next;
+    return moved;
+  }
 
-    for (const id of moved ? group.members : [memberId]) {
-      this._recolor(id);
-      this._createLayer(id);
-    }
+  private _groupHasIntensity(group: PointCloudGroup): boolean {
+    return [...group.members].some((id) => this._pointClouds.get(id)?.data.hasIntensity);
   }
 
   private _recolor(id: string): void {
@@ -347,20 +378,20 @@ export class PointCloudManager {
     const scheme = group.styleOverride?.colorScheme ?? this._options.colorScheme;
     if (scheme === 'classification' || scheme === 'rgb') return null;
     const range = group.styleOverride?.colorRange ?? this._options.colorRange;
-    if (
-      range?.mode === 'absolute' &&
-      range.absoluteMin !== undefined &&
-      range.absoluteMax !== undefined
-    ) {
-      return { min: range.absoluteMin, max: range.absoluteMax };
+    const absolute = range?.mode === 'absolute' ? range : undefined;
+    if (absolute?.absoluteMin !== undefined && absolute.absoluteMax !== undefined) {
+      return { min: absolute.absoluteMin, max: absolute.absoluteMax };
     }
 
     const clouds = [...group.members]
       .map((id) => this._pointClouds.get(id)?.data)
       .filter((data): data is PointCloudData => !!data && data.pointCount > 0);
+    // Members without intensities have a zero-filled array; as the colorizer
+    // does, go by elevation when there are none to sample.
+    const byIntensity = scheme === 'intensity' && this._groupHasIntensity(group);
     // A streamed cloud's buffers also hold zeroed space for nodes still being
     // downloaded; only the loaded runs are real points.
-    const runs = clouds.flatMap((data) =>
+    const runs = clouds.filter((data) => !byIntensity || data.hasIntensity).flatMap((data) =>
       (data.nodeRanges ?? [{ start: 0, count: data.pointCount }]).map((range) => ({
         data,
         ...range,
@@ -372,15 +403,22 @@ export class PointCloudManager {
     const stride = Math.ceil(total / GROUP_SAMPLE_SIZE);
     const sample: number[] = [];
     for (const { data, start, count } of runs) {
-      const intensities = scheme === 'intensity' ? data.intensities : undefined;
+      const intensities = byIntensity ? data.intensities : undefined;
       for (let i = start; i < start + count; i += stride) {
         sample.push(intensities ? intensities[i] : data.positions[i * 3 + 2]);
       }
     }
 
+    const values = Float32Array.from(sample);
+    if (absolute) {
+      // Only the end the user left open comes from the data.
+      const data = computePercentileBounds(values, 0, 100);
+      return { min: absolute.absoluteMin ?? data.min, max: absolute.absoluteMax ?? data.max };
+    }
+
     const full = !range && !this._options.usePercentile;
     return computePercentileBounds(
-      Float32Array.from(sample),
+      values,
       full ? 0 : range?.percentileLow ?? 2,
       full ? 100 : range?.percentileHigh ?? 98,
     );
