@@ -300,6 +300,26 @@ describe('PointCloudManager groups', () => {
     expect(manager.getLastComputedBounds()).toEqual(lone);
   });
 
+  it('recolors the rest when the group gains or loses its intensities', () => {
+    const { manager, color } = setupManager();
+    manager.setColorScheme('intensity');
+    const measured = {
+      ...cloud([0, 1]),
+      intensities: new Float32Array([0, 1]),
+      hasIntensity: true,
+    };
+    manager.updateGroupMember('set', 'a', cloud([0, 0.5]));
+    manager.updateGroupMember('set', 'c', cloud([0.5, 1]));
+    // Elevation 0.5 in both: shared bounds, so one color.
+    expect(color('a', 1)).toEqual(color('c', 0));
+
+    manager.updateGroupMember('set', 'b', measured);
+    expect(color('a', 1)).not.toEqual(color('c', 0));
+
+    manager.removePointCloud('b');
+    expect(color('a', 1)).toEqual(color('c', 0));
+  });
+
   it('keeps the one absolute endpoint that is set', () => {
     const { manager } = setupManager();
     manager.setColorRange({ mode: 'absolute', absoluteMin: -50 });
@@ -483,6 +503,23 @@ describe('LidarControl tile sets', () => {
     expect(unload.mock.calls.map(([event]) => event.pointCloud.id)).toEqual([info.id, info.id]);
     expect(control.getPointClouds()).toEqual([]);
     expect(layers.size).toBe(0);
+  });
+
+  it('refreshes the colorbar bounds when a tile set is unloaded', async () => {
+    const { control } = setupControl(8);
+    const info = await control.loadPointCloudTileSet(LIST);
+    const manager = (control as unknown as { _pointCloudManager: PointCloudManager })
+      ._pointCloudManager;
+    const data = cloud([5, 10]);
+    manager.addPointCloud('other', data);
+    control.setState({
+      pointClouds: [info, { ...info, id: 'other', bounds: data.bounds }],
+      computedColorBounds: { min: 250, max: 300 },
+    });
+
+    control.unloadPointCloud(info.id);
+
+    expect(control.getState().computedColorBounds).toEqual(manager.getLastComputedBounds());
   });
 
   it('keeps the newer loader when a stale header arrives for the same tile', async () => {

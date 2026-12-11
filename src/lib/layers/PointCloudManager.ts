@@ -41,6 +41,8 @@ interface PointCloudGroup {
   styleOverride: PointCloudStyleOverride | null;
   /** Shared color bounds, or null until computed */
   bounds: { min: number; max: number } | null;
+  /** Whether a member had intensities when the bounds were last refreshed */
+  hasIntensity: boolean;
 }
 
 /** Most values sampled to find a group's shared color bounds. */
@@ -309,6 +311,7 @@ export class PointCloudManager {
       opacityOverride: null,
       styleOverride: null,
       bounds: null,
+      hasIntensity: false,
     });
   }
 
@@ -348,18 +351,22 @@ export class PointCloudManager {
    * Recomputes a group's shared bounds, keeping the old ones while they are
    * within 2% of the new.
    *
-   * @returns Whether they moved, so every member needs new colors
+   * @returns Whether they moved, or the group gained or lost its intensities
+   *   (which decides who shares them), so every member needs new colors
    */
   private _refreshGroupBounds(group: PointCloudGroup): boolean {
     const previous = group.bounds;
     const next = this._computeGroupBounds(group);
     const tolerance = previous ? (previous.max - previous.min) * 0.02 : 0;
+    const hasIntensity = this._groupHasIntensity(group);
     const moved =
+      hasIntensity !== group.hasIntensity ||
       !previous ||
       !next ||
       Math.abs(next.min - previous.min) > tolerance ||
       Math.abs(next.max - previous.max) > tolerance;
     if (moved) group.bounds = next;
+    group.hasIntensity = hasIntensity;
     return moved;
   }
 

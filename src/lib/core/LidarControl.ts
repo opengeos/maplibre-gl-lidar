@@ -2180,6 +2180,9 @@ export class LidarControl implements IControl {
         availableClassifications: new Set(),
         hiddenClassifications: new Set(),
       });
+      // The colorbar may have spanned the cloud just removed.
+      this._updateComputedColorBounds();
+      this._panelBuilder?.updateState(this._state);
 
       this._emit('streamingstop');
       this._emitWithData('unload', { pointCloud: { id } });
@@ -2238,6 +2241,8 @@ export class LidarControl implements IControl {
         availableClassifications: new Set(),
         hiddenClassifications: new Set(),
       });
+      this._updateComputedColorBounds();
+      this._panelBuilder?.updateState(this._state);
 
       if (streamingIds.length > 0) {
         this._emit('streamingstop');
