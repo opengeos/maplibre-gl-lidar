@@ -40,6 +40,8 @@ export interface VpcTile {
   /** Which streaming loader reads the tile */
   type: 'copc' | 'ept';
   bbox: VpcBbox;
+  /** The VPC's `pc:count` for the tile, when it has one */
+  pointCount?: number;
 }
 
 /** An entry that was left out of the set, and why. */
@@ -63,6 +65,7 @@ export interface VpcTileSet {
 interface RawTile {
   href?: unknown;
   bbox?: unknown;
+  pointCount?: unknown;
 }
 
 function toBbox(value: unknown): VpcBbox | null {
@@ -112,7 +115,13 @@ function buildTileSet(entries: RawTile[], baseUrl?: string): VpcTileSet {
     const bbox = toBbox(entry.bbox);
     if (!bbox) return skip(`Missing or invalid WGS84 bbox: ${href}`);
 
-    tiles.push({ url: url.href, type: isEptUrl(url.href) ? 'ept' : 'copc', bbox });
+    const { pointCount } = entry;
+    tiles.push({
+      url: url.href,
+      type: isEptUrl(url.href) ? 'ept' : 'copc',
+      bbox,
+      ...(typeof pointCount === 'number' && pointCount > 0 && { pointCount }),
+    });
   });
 
   if (tiles.length === 0) {
@@ -149,6 +158,7 @@ export function parseVpc(document: unknown, baseUrl?: string): VpcTileSet {
   const entries = collection.features.map((feature) => ({
     href: feature?.assets?.data?.href,
     bbox: feature?.bbox,
+    pointCount: feature?.properties?.['pc:count'],
   }));
   return buildTileSet(entries, baseUrl);
 }

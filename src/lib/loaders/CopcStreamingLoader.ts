@@ -467,6 +467,39 @@ export class CopcStreamingLoader {
   }
 
   /**
+   * Changes the point budget, resizing the buffers. Used when the tiles of a
+   * set share one budget.
+   *
+   * @param budget - Maximum number of points to keep in memory
+   * @returns False when loaded points have to be dropped first and requests are
+   *   still writing them; call again later
+   */
+  setPointBudget(budget: number): boolean {
+    if (budget === this._options.pointBudget) return true;
+    if (budget < this._totalLoadedPoints) {
+      // Stop dispatching, so the requests in flight can drain.
+      this._loadingQueue = [];
+      if (!this.resetLoadedData()) return false;
+    }
+    this._options.pointBudget = budget;
+    if (!this._positions) return true;
+
+    const resize = <T extends AttributeArray>(array: T, length: number): T => {
+      const copy = new (array.constructor as new (length: number) => T)(length);
+      copy.set(array.subarray(0, Math.min(length, array.length)));
+      return copy;
+    };
+    this._positions = resize(this._positions, budget * 3);
+    this._intensities = resize(this._intensities!, budget);
+    this._classifications = resize(this._classifications!, budget);
+    if (this._colors) this._colors = resize(this._colors, budget * 4);
+    for (const [name, array] of Object.entries(this._extraAttributes)) {
+      this._extraAttributes[name] = resize(array, budget);
+    }
+    return true;
+  }
+
+  /**
    * Gets the octree spacing value in meters (useful for ViewportManager).
    * Always returned in meters even when the source CRS is geographic.
    */

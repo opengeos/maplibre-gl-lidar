@@ -291,7 +291,7 @@ export class PanelBuilder {
 
     // File upload
     this._fileInput = new FileInput({
-      accept: '.las,.laz',
+      accept: '.las,.laz,.vpc',
       onChange: (file) => this._callbacks.onFileSelect(file),
     });
     section.appendChild(this._fileInput.render());
@@ -307,7 +307,7 @@ export class PanelBuilder {
 
     const urlLabel = document.createElement('label');
     urlLabel.className = 'lidar-control-label';
-    urlLabel.textContent = 'Load COPC or EPT from URL';
+    urlLabel.textContent = 'Load COPC, EPT or VPC from URL';
     urlGroup.appendChild(urlLabel);
 
     const urlRow = document.createElement('div');
@@ -1007,7 +1007,9 @@ export class PanelBuilder {
 
     const details = document.createElement('div');
     details.className = 'lidar-pointcloud-details';
-    details.textContent = `${formatNumber(pc.pointCount)} points`;
+    details.textContent = pc.tileCount
+      ? `${formatNumber(pc.tileCount)} tiles`
+      : `${formatNumber(pc.pointCount)} points`;
 
     info.appendChild(name);
     info.appendChild(details);
@@ -1016,7 +1018,7 @@ export class PanelBuilder {
     actions.className = 'lidar-pointcloud-actions';
 
     // Info button
-    if (this._callbacks.onShowMetadata) {
+    if (this._callbacks.onShowMetadata && !pc.tileCount) {
       const infoBtn = document.createElement('button');
       infoBtn.type = 'button';
       infoBtn.className = 'lidar-pointcloud-action info';

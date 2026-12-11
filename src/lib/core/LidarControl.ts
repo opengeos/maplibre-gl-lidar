@@ -6,6 +6,7 @@ import type {
   LidarControlEventHandler,
   LidarEventData,
   PointCloudInfo,
+  TileSetLoadOptions,
   ColorScheme,
   CopcLoadingMode,
   ColormapName,
@@ -39,7 +40,10 @@ import {
   getClassificationName,
   type ClassificationStyles,
 } from '../colorizers/ColorScheme';
-import { isCopcUrl, isEptUrl } from '../utils/point-cloud-url';
+import { isCopcUrl, isEptUrl, isVpcUrl } from '../utils/point-cloud-url';
+import { readVpc, type VpcSource, type VpcTile } from '../loaders/vpc';
+import { TileSet, type TileHandle } from '../layers/TileSet';
+import { PathLayer } from '@deck.gl/layers';
 
 /**
  * Default options for the LidarControl
@@ -147,6 +151,11 @@ export class LidarControl implements IControl {
   // Streaming components - Maps to support multiple streaming datasets
   private _streamingLoaders: Map<string, CopcStreamingLoader> = new Map();
   private _eptStreamingLoaders: Map<string, EptStreamingLoader> = new Map();
+  /** Virtual point clouds; their tiles' loaders are in the maps above. */
+  private _tileSets: Map<
+    string,
+    { tileSet: TileSet; tiles: VpcTile[]; openIndices?: Set<number> }
+  > = new Map();
   private _viewportManagers: Map<string, ViewportManager> = new Map();
   private _copcViewportRequestIds: Map<string, number> = new Map();
   private _eptViewportRequestIds: Map<string, number> = new Map();
@@ -633,6 +642,11 @@ export class LidarControl implements IControl {
     const manager = this._viewportManagers.get(id);
     if (!manager) return false;
     manager.stop();
+    const tiles = this._tileSets.get(id);
+    if (tiles) {
+      tiles.tileSet.setPaused(true);
+      return true;
+    }
     // Block queued node requests, and invalidate any viewport update (or its
     // scheduled retry) still in flight, which could otherwise evict or reset.
     this._streamingLoaders.get(id)?.setPaused(true);
@@ -653,6 +667,12 @@ export class LidarControl implements IControl {
   resumeStreaming(id: string): void {
     const manager = this._viewportManagers.get(id);
     if (!manager) return;
+    const tiles = this._tileSets.get(id);
+    if (tiles) {
+      tiles.tileSet.setPaused(false);
+      manager.start();
+      return;
+    }
     const loader = this._streamingLoaders.get(id) ?? this._eptStreamingLoaders.get(id);
     loader?.setPaused(false);
     manager.start();
@@ -704,6 +724,8 @@ export class LidarControl implements IControl {
    * @returns True while nodes are loading
    */
   isStreamingLoading(id: string): boolean {
+    const tiles = this._tileSets.get(id);
+    if (tiles) return tiles.tileSet.isLoading();
     const loader = this._streamingLoaders.get(id) ?? this._eptStreamingLoaders.get(id);
     return loader?.isLoading() ?? false;
   }
@@ -723,6 +745,14 @@ export class LidarControl implements IControl {
     source: string | File | ArrayBuffer,
     options?: { loadingMode?: CopcLoadingMode }
   ): Promise<PointCloudInfo> {
+    // A virtual point cloud loads as a tile set.
+    if (typeof source === 'string' && isVpcUrl(source)) {
+      return this.loadPointCloudTileSet(source);
+    }
+    if (source instanceof File && isVpcUrl(source.name)) {
+      return this.loadPointCloudTileSet(source);
+    }
+
     // Route EPT URLs (ending with ept.json) to the EPT streaming loader.
     // The URL rules live in utils/point-cloud-url so hosts can share them.
     if (typeof source === 'string' && isEptUrl(source)) {
@@ -897,7 +927,11 @@ export class LidarControl implements IControl {
   unloadPointCloud(id?: string): void {
     if (id) {
       // Check if this is a streaming point cloud (COPC or EPT)
-      if (this._streamingLoaders.has(id) || this._eptStreamingLoaders.has(id)) {
+      if (
+        this._streamingLoaders.has(id) ||
+        this._eptStreamingLoaders.has(id) ||
+        this._tileSets.has(id)
+      ) {
         this.stopStreaming(id);
         return;
       }
@@ -1209,6 +1243,261 @@ export class LidarControl implements IControl {
       this._emitWithData('loaderror', { error });
       throw error;
     }
+  }
+
+  /**
+   * Loads a virtual point cloud as one point cloud. Only the list of tiles is
+   * read up front: a tile is opened when it is in view and the map is zoomed in
+   * to `minDetailZoom`, and closed when it leaves. The footprints of the other
+   * tiles are drawn.
+   *
+   * @param source - VPC URL, `.vpc` file, or `{ href, bbox }` list
+   * @param options - Name, point budget and limits for the set
+   * @returns Info about the set. `pointCount` is the VPC's total, or 0 when it
+   *   does not give one
+   */
+  async loadPointCloudTileSet(
+    source: VpcSource,
+    options: TileSetLoadOptions = {}
+  ): Promise<PointCloudInfo> {
+    const id = generateId('pc-tiles');
+    this.setState({ loading: true, error: null });
+    this._emit('loadstart');
+
+    try {
+      const { tiles, bounds, skipped } = await readVpc(source);
+      // The control may have been removed while the list was being read.
+      if (!this._map) throw createAbortError();
+      if (skipped.length > 0) {
+        console.warn(`Skipped ${skipped.length} unusable VPC tiles:`, skipped);
+      }
+
+      const sourceName =
+        typeof source === 'string' ? source : source instanceof File ? source.name : '';
+      const name =
+        options.name ?? (sourceName ? getFilename(sourceName) : `Tile set (${tiles.length})`);
+      const [west, south, east, north] = bounds;
+      const info: PointCloudInfo = {
+        id,
+        name,
+        pointCount: tiles.reduce((sum, tile) => sum + (tile.pointCount ?? 0), 0),
+        // Heights are unknown until tile headers are read.
+        bounds: {
+          minX: west,
+          minY: south,
+          minZ: 0,
+          maxX: Math.min(east, 180),
+          maxY: north,
+          maxZ: 0,
+        },
+        hasRGB: false,
+        hasIntensity: true,
+        hasClassification: true,
+        source: typeof source === 'string' ? source : sourceName || name,
+        tileCount: tiles.length,
+      };
+
+      this._startTileSet(id, tiles, options);
+
+      this.setState({
+        loading: false,
+        streamingActive: true,
+        pointClouds: [...this._state.pointClouds, info],
+        activePointCloudId: id,
+      });
+      this._panelBuilder?.updateState(this._state);
+      this._emit('streamingstart');
+      this._emitWithData('load', { pointCloud: info });
+
+      if (this._options.autoZoom) this.flyToPointCloud(id);
+
+      return info;
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      if (error.name === 'AbortError' && !this._map) throw error;
+      this.setState({ loading: false, error: `Failed to load: ${error.message}` });
+      this._emitWithData('loaderror', { error });
+      throw error;
+    }
+  }
+
+  /** Sets up the tile set, its footprints and its viewport listener. */
+  private _startTileSet(id: string, tiles: VpcTile[], options: TileSetLoadOptions): void {
+    this._pointCloudManager?.addGroup(id);
+    const minDetailZoom = options.minDetailZoom ?? 12;
+
+    const tileSet = new TileSet(
+      tiles,
+      {
+        pointBudget: options.pointBudget ?? this._options.streamingPointBudget,
+        maxOpenTiles: options.maxOpenTiles ?? 8,
+        minDetailZoom,
+      },
+      {
+        // A new id each time: a header still being read for a tile that was
+        // closed and wanted again must not touch the newer one.
+        open: (tile, index, pointBudget) =>
+          this._openTile(id, generateId(`${id}-${index}`), tile, pointBudget),
+        onFirstTiles: (minZ) => this._applyTileSetZOffset(minZ),
+        onChange: (openIndices) => this._drawFootprints(id, openIndices),
+        onTileError: (tile, error) => {
+          console.warn(`Failed to open tile ${tile.url}:`, error);
+          this._emitWithData('loaderror', { error });
+        },
+      }
+    );
+    this._tileSets.set(id, { tileSet, tiles });
+
+    const viewportManager = new ViewportManager(
+      this._map!,
+      ({ bounds, center, zoom }) => tileSet.update({ bounds, center, zoom }),
+      { debounceMs: this._options.streamingViewportDebounceMs, minDetailZoom }
+    );
+    this._viewportManagers.set(id, viewportManager);
+    // Updates once now, then whenever the map moves.
+    viewportManager.start();
+  }
+
+  /** Reads one tile's header and prepares it to stream as part of a set. */
+  private async _openTile(
+    setId: string,
+    tileId: string,
+    tile: VpcTile,
+    pointBudget: number
+  ): Promise<TileHandle> {
+    const loaderOptions: StreamingLoaderOptions = {
+      pointBudget,
+      maxConcurrentRequests: this._options.streamingMaxConcurrentRequests,
+      viewportDebounceMs: this._options.streamingViewportDebounceMs,
+    };
+    const loader =
+      tile.type === 'ept'
+        ? new EptStreamingLoader(tile.url, loaderOptions)
+        : new CopcStreamingLoader(tile.url, loaderOptions);
+
+    let header: Awaited<ReturnType<CopcStreamingLoader['initialize']>>;
+    try {
+      header = await loader.initialize();
+    } catch (err) {
+      loader.destroy();
+      throw err;
+    }
+
+    // Each tile picks its own octree depth from its own spacing.
+    const viewports = this._map
+      ? new ViewportManager(this._map, () => {}, { spacing: header.spacing })
+      : null;
+
+    loader.setOnPointsLoaded((data) => {
+      if (!this._tileSets.has(setId)) return;
+      this._pointCloudManager?.updateGroupMember(setId, tileId, data);
+
+      const classifications = new Set([
+        ...this._state.availableClassifications,
+        ...getAvailableClassifications(data),
+      ]);
+      if (classifications.size > this._state.availableClassifications.size) {
+        this.setState({ availableClassifications: classifications });
+      }
+      this._updateComputedColorBounds();
+      this._panelBuilder?.updateState(this._state);
+      this._emit('streamingprogress');
+    });
+
+    if (loader instanceof EptStreamingLoader) {
+      this._eptStreamingLoaders.set(tileId, loader);
+    } else {
+      this._streamingLoaders.set(tileId, loader);
+    }
+
+    return {
+      minZ: header.bounds.minZ,
+      stream: () => {
+        if (!viewports) return;
+        const viewport = viewports.getCurrentViewport();
+        if (loader instanceof EptStreamingLoader) {
+          void this._handleViewportChangeForEptStreaming(viewport, tileId);
+        } else {
+          void this._handleViewportChangeForStreaming(viewport, tileId);
+        }
+      },
+      setPointBudget: (budget) => {
+        const resized = loader.setPointBudget(budget);
+        if (resized) void loader.loadQueuedNodes();
+        return resized;
+      },
+      setPaused: (paused) => loader.setPaused(paused),
+      isLoading: () => loader.isLoading(),
+      close: () => {
+        loader.destroy();
+        this._streamingLoaders.delete(tileId);
+        this._eptStreamingLoaders.delete(tileId);
+        this._copcViewportRequestIds.delete(tileId);
+        this._eptViewportRequestIds.delete(tileId);
+        this._eptLastViewport.delete(tileId);
+        this._pointCloudManager?.removePointCloud(tileId);
+      },
+    };
+  }
+
+  /** Gives a whole tile set one elevation offset. */
+  private _applyTileSetZOffset(minZ: number): void {
+    if (this._manualZOffset) {
+      this._pointCloudManager?.setZOffset(this._state.zOffset);
+    } else if (this._options.autoZOffset) {
+      this._pointCloudManager?.setZOffset(-minZ);
+      this.setState({ zOffsetBase: minZ, zOffset: -minZ, zOffsetEnabled: true });
+    }
+  }
+
+  /** Outlines the tiles of a set that are not open. */
+  private _drawFootprints(id: string, openIndices: Set<number>): void {
+    const entry = this._tileSets.get(id);
+    if (!entry) return;
+    entry.openIndices = openIndices;
+    const layerId = `tileset-${id}-footprints`;
+
+    this._deckOverlay?.addLayer(
+      layerId,
+      new PathLayer<VpcTile>({
+        id: layerId,
+        data: entry.tiles.filter((_, index) => !openIndices.has(index)),
+        visible: this._pointCloudManager?.getPointCloudVisibility(id) ?? true,
+        opacity: this._pointCloudManager?.getPointCloudOpacity(id) ?? this._state.opacity,
+        getPath: ({ bbox: [west, south, east, north] }) => {
+          const right = east < west ? east + 360 : east;
+          return [
+            [west, south],
+            [right, south],
+            [right, north],
+            [west, north],
+            [west, south],
+          ];
+        },
+        getColor: [255, 170, 0, 255],
+        getWidth: 1.5,
+        widthUnits: 'pixels',
+      })
+    );
+  }
+
+  /** Redraws footprints after a set's visibility or opacity changed. */
+  private _refreshFootprints(id?: string): void {
+    for (const [setId, { openIndices }] of this._tileSets) {
+      if (id === undefined || id === setId) {
+        this._drawFootprints(setId, openIndices ?? new Set());
+      }
+    }
+  }
+
+  /** Closes a tile set's tiles and removes its footprints. */
+  private _destroyTileSet(id: string): void {
+    const entry = this._tileSets.get(id);
+    if (!entry) return;
+    this._tileSets.delete(id);
+    entry.tileSet.destroy();
+    this._pointCloudManager?.removePointCloud(id);
+    this._deckOverlay?.removeLayer(`tileset-${id}-footprints`);
   }
 
   /**
@@ -1800,6 +2089,8 @@ export class LidarControl implements IControl {
   stopStreaming(id?: string): void {
     if (id) {
       // Stop specific streaming dataset
+      this._destroyTileSet(id);
+
       const viewportManager = this._viewportManagers.get(id);
       if (viewportManager) {
         viewportManager.destroy();
@@ -1826,7 +2117,10 @@ export class LidarControl implements IControl {
 
       // Remove from state
       const pointClouds = this._state.pointClouds.filter((pc) => pc.id !== id);
-      const hasActiveStreaming = this._streamingLoaders.size > 0 || this._eptStreamingLoaders.size > 0;
+      const hasActiveStreaming =
+        this._streamingLoaders.size > 0 ||
+        this._eptStreamingLoaders.size > 0 ||
+        this._tileSets.size > 0;
 
       // Reset classification state when removing datasets
       this.setState({
@@ -1844,8 +2138,13 @@ export class LidarControl implements IControl {
       this._emit('streamingstop');
       this._emitWithData('unload', { pointCloud: { id } });
     } else {
+      // Close every tile set first, which closes its tiles' loaders
+      const tileSetIds = Array.from(this._tileSets.keys());
+      for (const setId of tileSetIds) this._destroyTileSet(setId);
+
       // Stop all streaming datasets (COPC and EPT)
       const streamingIds = [
+        ...tileSetIds,
         ...Array.from(this._streamingLoaders.keys()),
         ...Array.from(this._eptStreamingLoaders.keys()),
       ];
@@ -1912,9 +2211,17 @@ export class LidarControl implements IControl {
    */
   isStreaming(id?: string): boolean {
     if (id) {
-      return this._streamingLoaders.has(id) || this._eptStreamingLoaders.has(id);
+      return (
+        this._streamingLoaders.has(id) ||
+        this._eptStreamingLoaders.has(id) ||
+        this._tileSets.has(id)
+      );
     }
-    return this._streamingLoaders.size > 0 || this._eptStreamingLoaders.size > 0;
+    return (
+      this._streamingLoaders.size > 0 ||
+      this._eptStreamingLoaders.size > 0 ||
+      this._tileSets.size > 0
+    );
   }
 
   /**
@@ -1946,6 +2253,7 @@ export class LidarControl implements IControl {
   setOpacity(opacity: number): void {
     this._state.opacity = opacity;
     this._pointCloudManager?.setOpacity(opacity);
+    this._refreshFootprints();
     this._emit('stylechange');
     this._emit('statechange');
   }
