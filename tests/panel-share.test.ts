@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LidarState } from '../src/lib/core/types';
 import { PanelBuilder, type PanelBuilderCallbacks } from '../src/lib/gui/PanelBuilder';
 
@@ -146,5 +146,93 @@ describe('PanelBuilder sample-data dropdown', () => {
 
     (options[1] as HTMLButtonElement).click();
     expect(urlInput.value).toBe('https://example.com/montreal.copc.laz');
+  });
+});
+
+describe('PanelBuilder elevation filter', () => {
+  const tileSet = {
+    id: 'set',
+    tileCount: 2,
+    heightsKnown: false,
+    bounds: { minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 0 },
+  };
+
+  /** A ticked filter over a tile set none of whose tiles has been read. */
+  function setupFilter() {
+    const onElevationRangeChange = vi.fn();
+    const base = { ...createState(), pointClouds: [tileSet] } as unknown as LidarState;
+    const builder = new PanelBuilder(createCallbacks({ onElevationRangeChange }), base);
+    const panel = document.body.appendChild(builder.build());
+    (panel.querySelector('#lidar-elevation-filter-checkbox') as HTMLInputElement).click();
+
+    /** The set after tiles spanning `minZ..maxZ` were read. */
+    const read = (minZ: number, maxZ: number, elevationRange: [number, number] | null) => {
+      const bounds = { ...tileSet.bounds, minZ, maxZ };
+      builder.updateState({
+        ...base,
+        elevationRange,
+        pointClouds: [{ ...tileSet, heightsKnown: true, bounds }],
+      } as unknown as LidarState);
+    };
+    return { base, panel, onElevationRangeChange, read };
+  }
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('waits for heights, then follows them as more tiles are read', () => {
+    const { onElevationRangeChange, read } = setupFilter();
+    expect(onElevationRangeChange).not.toHaveBeenCalled();
+
+    read(250, 300, null);
+    read(240, 320, [250, 300]);
+    read(240, 320, [240, 320]);
+
+    expect(onElevationRangeChange.mock.calls).toEqual([[[250, 300]], [[240, 320]]]);
+  });
+
+  it('filters a set whose tiles are flat at zero', () => {
+    const { onElevationRangeChange, read } = setupFilter();
+
+    read(0, 0, null);
+
+    expect(onElevationRangeChange).toHaveBeenCalledExactlyOnceWith([0, 0]);
+  });
+
+  it('keeps the range the user chose', () => {
+    const { panel, onElevationRangeChange, read } = setupFilter();
+    read(250, 300, null);
+    const low = panel
+      .querySelector('#lidar-elevation-filter-checkbox')!
+      .closest('.lidar-control-group')!
+      .querySelector<HTMLInputElement>('input[type="range"]')!;
+    low.value = '260';
+    low.dispatchEvent(new Event('input'));
+    onElevationRangeChange.mockClear();
+
+    read(240, 320, [260, 300]);
+
+    expect(onElevationRangeChange).not.toHaveBeenCalled();
+  });
+
+  it('keeps a range set from code before any tile is read', () => {
+    const { base, onElevationRangeChange, read } = setupFilter();
+    // As LidarControl.setElevationRange() does, on the state the panel holds.
+    base.elevationRange = [270, 280];
+
+    read(250, 300, base.elevationRange);
+
+    expect(onElevationRangeChange).not.toHaveBeenCalled();
+  });
+
+  it('keeps a range set from code', () => {
+    const { onElevationRangeChange, read } = setupFilter();
+    read(250, 300, null);
+    onElevationRangeChange.mockClear();
+
+    read(240, 320, [270, 280]);
+
+    expect(onElevationRangeChange).not.toHaveBeenCalled();
   });
 });

@@ -289,6 +289,7 @@ interface LidarControlOptions {
 // Loading
 loadPointCloud(source: string | File | ArrayBuffer, options?: { loadingMode?: 'full' | 'dynamic' }): Promise<PointCloudInfo>
 loadPointCloudStreaming(source: string | File | ArrayBuffer, options?: StreamingLoaderOptions): Promise<PointCloudInfo>
+loadPointCloudTileSet(source: string | File | { href: string; bbox: number[] }[], options?: TileSetLoadOptions): Promise<PointCloudInfo>
 stopStreaming(): void  // Stop dynamic loading and clean up
 unloadPointCloud(id?: string): void
 getPointClouds(): PointCloudInfo[]
@@ -602,7 +603,7 @@ control.clearPinnedRegion(cloudId); // let the area stream normally again
 
 ### Which URLs stream
 
-`loadPointCloud(url)` streams EPT datasets (URLs ending in `/ept.json`) and remote COPC files (`http(s)` URLs containing `.copc.`, unless the loading mode is `'full'`), and downloads anything else whole. If starting a COPC stream fails with a network or CORS error, it falls back to downloading the whole file, with no size limit.
+`loadPointCloud(url)` streams VPCs (URLs ending in `.vpc`), EPT datasets (URLs ending in `/ept.json`) and remote COPC files (`http(s)` URLs containing `.copc.`, unless the loading mode is `'full'`), and downloads anything else whole. If starting a COPC stream fails with a network or CORS error, it falls back to downloading the whole file, with no size limit.
 
 The same rules (the initial routing) are exported so a host can treat a URL the way the control will. Pass the effective loading mode: the `loadingMode` option given to `loadPointCloud`, else the control's `copcLoadingMode` (default `'dynamic'`). Because of the fallback, a host that caps download size should check streamed COPC URLs too; only EPT datasets never download whole.
 
@@ -616,6 +617,27 @@ isStreamedPointCloudUrl("https://example.com/a.copc.laz", copcLoadingMode); // f
 isStreamedPointCloudUrl("https://example.com/a.copc.laz", "dynamic"); // true (may still fall back)
 isStreamedPointCloudUrl("https://example.com/data/ept.json"); // true
 ```
+
+### Virtual Point Clouds (VPC)
+
+A virtual point cloud lists the tiles of a dataset, and loads as one layer. The file is [PDAL's VPC](https://github.com/PDAL/wrench/blob/main/vpc-spec.md): a FeatureCollection with a WGS84 `bbox` and an `assets.data.href` per tile. Tiles must be COPC or EPT at `http(s)` URLs; plain LAS and LAZ tiles are skipped.
+
+```typescript
+// A URL or a local .vpc File
+control.loadPointCloud("https://example.com/tiles.vpc");
+
+// Or a list of tiles, without a file
+control.loadPointCloudTileSet(
+  [{ href: "https://example.com/a.copc.laz", bbox: [-84.54, 38.06, -84.53, 38.07] }],
+  { name: "My tiles", minDetailZoom: 12, maxOpenTiles: 8, pointBudget: 5_000_000 }
+);
+```
+
+- A tile is opened when it is in view and the zoom is at least `minDetailZoom`, nearest first, up to `maxOpenTiles`. Footprints are drawn for the others.
+- The open tiles share the point budget, one Z offset (from the first tiles shown) and one elevation or intensity color range.
+- A local `.vpc` file or a tile list needs absolute hrefs. Relative ones resolve only against a VPC URL.
+- A tile that cannot be opened is skipped and reported through the `loaderror` event.
+- Metadata, `loadRegion` and point editing are not available for a tile set.
 
 ### EPT (Entwine Point Tile) Support
 

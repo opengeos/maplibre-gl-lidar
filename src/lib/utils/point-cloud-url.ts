@@ -32,8 +32,19 @@ export function isCopcUrl(url: string): boolean {
 }
 
 /**
+ * Whether a URL or file name is a virtual point cloud (a `.vpc` file), which
+ * loads as a tile set.
+ *
+ * @param url - Point cloud URL or file name
+ * @returns True for a VPC
+ */
+export function isVpcUrl(url: string): boolean {
+  return /\.vpc($|[?#])/i.test(url);
+}
+
+/**
  * Whether {@link LidarControl.loadPointCloud} starts by streaming a URL rather
- * than downloading the whole file: EPT datasets always stream, and remote COPC
+ * than downloading the whole file: EPT datasets and VPCs always stream, and remote COPC
  * files stream unless the loading mode is `'full'`.
  *
  * This predicts the initial routing only. If starting a COPC stream fails with
@@ -49,6 +60,6 @@ export function isCopcUrl(url: string): boolean {
  * @returns True when the URL streams
  */
 export function isStreamedPointCloudUrl(url: string, loadingMode: LoadingMode = 'dynamic'): boolean {
-  if (isEptUrl(url)) return true;
+  if (isEptUrl(url) || isVpcUrl(url)) return true;
   return loadingMode === 'dynamic' && isCopcUrl(url);
 }

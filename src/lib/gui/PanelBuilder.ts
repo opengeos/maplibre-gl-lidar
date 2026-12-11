@@ -70,6 +70,12 @@ export class PanelBuilder {
   private _pickableCheckbox?: HTMLInputElement;
   private _elevationSlider?: DualRangeSlider;
   private _elevationCheckbox?: HTMLInputElement;
+  /** The elevation filter still spans everything: the user has not narrowed it */
+  private _elevationRangeAuto = false;
+  /** The range last applied automatically; unset while heights are unknown */
+  private _elevationAppliedRange?: [number, number];
+  /** The range already set when the filter was ticked */
+  private _elevationRangeAtTick: [number, number] | null = null;
   private _zOffsetCheckbox?: HTMLInputElement;
   private _zOffsetSlider?: RangeSlider;
   private _zOffsetSliderContainer?: HTMLElement;
@@ -242,6 +248,8 @@ export class PanelBuilder {
       // If filter is not active, reset range to full bounds
       if (!this._elevationCheckbox?.checked) {
         this._elevationSlider.setRange(bounds.min, bounds.max);
+      } else if (this._elevationRangeAuto && this._hasKnownHeights()) {
+        this._followElevationBounds(bounds);
       }
     }
 
@@ -291,7 +299,7 @@ export class PanelBuilder {
 
     // File upload
     this._fileInput = new FileInput({
-      accept: '.las,.laz',
+      accept: '.las,.laz,.vpc',
       onChange: (file) => this._callbacks.onFileSelect(file),
     });
     section.appendChild(this._fileInput.render());
@@ -307,7 +315,7 @@ export class PanelBuilder {
 
     const urlLabel = document.createElement('label');
     urlLabel.className = 'lidar-control-label';
-    urlLabel.textContent = 'Load COPC or EPT from URL';
+    urlLabel.textContent = 'Load COPC, EPT or VPC from URL';
     urlGroup.appendChild(urlLabel);
 
     const urlRow = document.createElement('div');
@@ -567,7 +575,8 @@ export class PanelBuilder {
       valueLow: bounds.min,
       valueHigh: bounds.max,
       onChange: (low, high) => {
-        if (checkbox.checked) {
+        if (checkbox.checked && this._hasKnownHeights()) {
+          this._elevationRangeAuto = false;
           this._callbacks.onElevationRangeChange([low, high]);
         }
       },
@@ -585,12 +594,14 @@ export class PanelBuilder {
         const newBounds = this._getElevationBounds();
         this._elevationSlider?.setBounds(newBounds.min, newBounds.max);
         this._elevationSlider?.setRange(newBounds.min, newBounds.max);
-        // Apply current range
-        const range = this._elevationSlider?.getRange();
-        if (range) {
-          this._callbacks.onElevationRangeChange(range);
-        }
+        this._elevationRangeAuto = true;
+        this._elevationAppliedRange = undefined;
+        this._elevationRangeAtTick = this._state.elevationRange ?? null;
+        // A tile set has no heights until a tile is read, and a range taken
+        // from its placeholder would hide every point.
+        if (this._hasKnownHeights()) this._followElevationBounds(newBounds);
       } else {
+        this._elevationRangeAuto = false;
         this._callbacks.onElevationRangeChange(null);
       }
     });
@@ -704,18 +715,50 @@ export class PanelBuilder {
     return group;
   }
 
+  /** Applies the full elevation range to the filter, if it is not already. */
+  private _followElevationBounds({ min, max }: { min: number; max: number }): void {
+    const applied = this._elevationAppliedRange;
+    const current = this._state.elevationRange ?? null;
+    // Before anything is applied, any new range (even an equal one) is not ours.
+    const overridden = applied
+      ? current?.[0] !== applied[0] || current[1] !== applied[1]
+      : current !== this._elevationRangeAtTick;
+    if (overridden) {
+      // Changed some other way, e.g. by setElevationRange(): leave it be.
+      this._elevationRangeAuto = false;
+      return;
+    }
+    if (applied?.[0] === min && applied[1] === max) return;
+    this._elevationAppliedRange = [min, max];
+    this._elevationSlider?.setRange(min, max);
+    this._callbacks.onElevationRangeChange([min, max]);
+  }
+
+  /** The point clouds whose heights are known: not a tile set yet to read one. */
+  private _cloudsWithHeights(): LidarState['pointClouds'] {
+    return this._state.pointClouds.filter(
+      ({ heightsKnown }) => heightsKnown !== false,
+    );
+  }
+
+  /** False only when there are clouds and none of them has heights yet. */
+  private _hasKnownHeights(): boolean {
+    return this._state.pointClouds.length === 0 || this._cloudsWithHeights().length > 0;
+  }
+
   /**
    * Gets the elevation bounds from loaded point clouds.
    */
   private _getElevationBounds(): { min: number; max: number } {
-    if (this._state.pointClouds.length === 0) {
+    const pointClouds = this._cloudsWithHeights();
+    if (pointClouds.length === 0) {
       return { min: 0, max: 100 };
     }
 
     let minZ = Infinity;
     let maxZ = -Infinity;
 
-    for (const pc of this._state.pointClouds) {
+    for (const pc of pointClouds) {
       minZ = Math.min(minZ, pc.bounds.minZ);
       maxZ = Math.max(maxZ, pc.bounds.maxZ);
     }
@@ -1007,7 +1050,9 @@ export class PanelBuilder {
 
     const details = document.createElement('div');
     details.className = 'lidar-pointcloud-details';
-    details.textContent = `${formatNumber(pc.pointCount)} points`;
+    details.textContent = pc.tileCount
+      ? `${formatNumber(pc.tileCount)} tiles`
+      : `${formatNumber(pc.pointCount)} points`;
 
     info.appendChild(name);
     info.appendChild(details);
@@ -1016,7 +1061,7 @@ export class PanelBuilder {
     actions.className = 'lidar-pointcloud-actions';
 
     // Info button
-    if (this._callbacks.onShowMetadata) {
+    if (this._callbacks.onShowMetadata && !pc.tileCount) {
       const infoBtn = document.createElement('button');
       infoBtn.type = 'button';
       infoBtn.className = 'lidar-pointcloud-action info';

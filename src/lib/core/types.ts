@@ -85,6 +85,36 @@ export interface PointCloudInfo {
   source: string;
   /** WKT string describing the coordinate reference system */
   wkt?: string;
+  /** Number of tiles, set only for a virtual point cloud */
+  tileCount?: number;
+  /**
+   * False for a virtual point cloud until a tile header has been read: its
+   * `bounds.minZ` and `bounds.maxZ` are placeholders until then.
+   */
+  heightsKnown?: boolean;
+}
+
+/**
+ * Options for loading a virtual point cloud as one tile set
+ */
+export interface TileSetLoadOptions {
+  /** Name shown for the set. Defaults to the VPC's file name. */
+  name?: string;
+  /**
+   * Points shared between all open tiles
+   * @default the control's streamingPointBudget
+   */
+  pointBudget?: number;
+  /**
+   * Most tiles open at once
+   * @default 8
+   */
+  maxOpenTiles?: number;
+  /**
+   * Below this zoom only tile footprints are drawn
+   * @default 12
+   */
+  minDetailZoom?: number;
 }
 
 /**
