@@ -7,6 +7,7 @@ import {
   isStreamedPointCloudUrl,
   isVpcUrl,
   type PointCloudData,
+  type PointCloudInfo,
   type VpcTile,
 } from '../src/index';
 import type { DeckOverlay } from '../src/lib/core/DeckOverlay';
@@ -520,6 +521,25 @@ describe('LidarControl tile sets', () => {
     control.unloadPointCloud(info.id);
 
     expect(control.getState().computedColorBounds).toEqual(manager.getLastComputedBounds());
+  });
+
+  it('refreshes the colorbar bounds when a loaded cloud is unloaded', () => {
+    const { control } = setupControl(8);
+    const manager = (control as unknown as { _pointCloudManager: PointCloudManager })
+      ._pointCloudManager;
+    manager.addPointCloud('kept', cloud([5, 10]));
+    manager.addPointCloud('gone', cloud([100, 200]));
+    const info = (id: string) => ({ id, bounds: cloud([0]).bounds }) as PointCloudInfo;
+    control.setState({
+      pointClouds: [info('kept'), info('gone')],
+      computedColorBounds: manager.getLastComputedBounds(),
+    });
+
+    control.unloadPointCloud('gone');
+    expect(control.getState().computedColorBounds).toEqual(manager.getLastComputedBounds());
+
+    control.unloadPointCloud();
+    expect(control.getState().computedColorBounds).toBeUndefined();
   });
 
   it('keeps the newer loader when a stale header arrives for the same tile', async () => {

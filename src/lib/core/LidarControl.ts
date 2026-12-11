@@ -953,6 +953,8 @@ export class LidarControl implements IControl {
       };
 
       this.setState(stateUpdate);
+      this._updateComputedColorBounds();
+      this._panelBuilder?.updateState(this._state);
       this._emitWithData('unload', { pointCloud: { id } });
     } else {
       // Unload all including streaming
@@ -966,6 +968,7 @@ export class LidarControl implements IControl {
         availableClassifications: new Set(),
         hiddenClassifications: new Set(),
       });
+      this._updateComputedColorBounds();
       // Emit unload event for each removed point cloud
       for (const removedId of allIds) {
         this._emitWithData('unload', { pointCloud: { id: removedId } });
