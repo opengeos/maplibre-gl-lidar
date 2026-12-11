@@ -456,6 +456,16 @@ export class LidarControl implements IControl {
   }
 
   /**
+   * Applies the state left after point clouds are removed, with the color
+   * bounds recomputed first so that `statechange` reports the new ones.
+   */
+  private _setStateAfterRemoval(newState: Partial<LidarState>): void {
+    this._state = { ...this._state, ...newState };
+    this._updateComputedColorBounds();
+    this.setState({});
+  }
+
+  /**
    * Toggles the collapsed state of the control panel.
    */
   toggle(): void {
@@ -952,9 +962,7 @@ export class LidarControl implements IControl {
         hiddenClassifications: new Set(),
       };
 
-      this.setState(stateUpdate);
-      this._updateComputedColorBounds();
-      this._panelBuilder?.updateState(this._state);
+      this._setStateAfterRemoval(stateUpdate);
       this._emitWithData('unload', { pointCloud: { id } });
     } else {
       // Unload all including streaming
@@ -962,13 +970,12 @@ export class LidarControl implements IControl {
       const allIds = this._state.pointClouds.map((pc) => pc.id);
       this.stopStreaming();
       this._pointCloudManager?.clear();
-      this.setState({
+      this._setStateAfterRemoval({
         pointClouds: [],
         activePointCloudId: null,
         availableClassifications: new Set(),
         hiddenClassifications: new Set(),
       });
-      this._updateComputedColorBounds();
       // Emit unload event for each removed point cloud
       for (const removedId of allIds) {
         this._emitWithData('unload', { pointCloud: { id: removedId } });
@@ -2172,7 +2179,7 @@ export class LidarControl implements IControl {
         this._tileSets.size > 0;
 
       // Reset classification state when removing datasets
-      this.setState({
+      this._setStateAfterRemoval({
         pointClouds,
         activePointCloudId:
           this._state.activePointCloudId === id
@@ -2183,9 +2190,6 @@ export class LidarControl implements IControl {
         availableClassifications: new Set(),
         hiddenClassifications: new Set(),
       });
-      // The colorbar may have spanned the cloud just removed.
-      this._updateComputedColorBounds();
-      this._panelBuilder?.updateState(this._state);
 
       this._emit('streamingstop');
       this._emitWithData('unload', { pointCloud: { id } });
@@ -2233,7 +2237,7 @@ export class LidarControl implements IControl {
       );
 
       // Reset classification state when removing datasets
-      this.setState({
+      this._setStateAfterRemoval({
         pointClouds,
         activePointCloudId:
           streamingIds.includes(this._state.activePointCloudId || '')
@@ -2244,8 +2248,6 @@ export class LidarControl implements IControl {
         availableClassifications: new Set(),
         hiddenClassifications: new Set(),
       });
-      this._updateComputedColorBounds();
-      this._panelBuilder?.updateState(this._state);
 
       if (streamingIds.length > 0) {
         this._emit('streamingstop');

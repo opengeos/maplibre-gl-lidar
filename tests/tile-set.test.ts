@@ -518,9 +518,13 @@ describe('LidarControl tile sets', () => {
       computedColorBounds: { min: 250, max: 300 },
     });
 
+    const emitted = vi.fn();
+    control.on('statechange', ({ state }) => emitted(state.computedColorBounds));
+
     control.unloadPointCloud(info.id);
 
     expect(control.getState().computedColorBounds).toEqual(manager.getLastComputedBounds());
+    expect(emitted).toHaveBeenLastCalledWith(manager.getLastComputedBounds());
   });
 
   it('refreshes the colorbar bounds when a loaded cloud is unloaded', () => {
@@ -535,11 +539,16 @@ describe('LidarControl tile sets', () => {
       computedColorBounds: manager.getLastComputedBounds(),
     });
 
+    const emitted = vi.fn();
+    control.on('statechange', ({ state }) => emitted(state.computedColorBounds));
+
     control.unloadPointCloud('gone');
     expect(control.getState().computedColorBounds).toEqual(manager.getLastComputedBounds());
+    expect(emitted).toHaveBeenLastCalledWith(manager.getLastComputedBounds());
 
     control.unloadPointCloud();
     expect(control.getState().computedColorBounds).toBeUndefined();
+    expect(emitted).toHaveBeenLastCalledWith(undefined);
   });
 
   it('keeps the newer loader when a stale header arrives for the same tile', async () => {
