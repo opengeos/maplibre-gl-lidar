@@ -148,3 +148,30 @@ describe('PanelBuilder sample-data dropdown', () => {
     expect(urlInput.value).toBe('https://example.com/montreal.copc.laz');
   });
 });
+
+describe('PanelBuilder elevation filter', () => {
+  it('waits for a tile set to have heights before filtering', () => {
+    const onElevationRangeChange = vi.fn();
+    const tileSet = {
+      id: 'set',
+      tileCount: 2,
+      bounds: { minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 0 },
+    };
+    const state = { ...createState(), pointClouds: [tileSet] } as unknown as ReturnType<
+      typeof createState
+    >;
+    const builder = new PanelBuilder(createCallbacks({ onElevationRangeChange }), state);
+    const panel = document.body.appendChild(builder.build());
+    const checkbox = panel
+      .querySelector('#lidar-elevation-filter-checkbox') as HTMLInputElement;
+
+    checkbox.click();
+    expect(onElevationRangeChange).not.toHaveBeenCalled();
+
+    const read = { ...tileSet, bounds: { ...tileSet.bounds, minZ: 250, maxZ: 300 } };
+    builder.updateState({ ...state, pointClouds: [read] } as unknown as typeof state);
+
+    expect(onElevationRangeChange).toHaveBeenCalledExactlyOnceWith([250, 300]);
+    panel.remove();
+  });
+});
