@@ -9,6 +9,15 @@ export { PointCloudLoader } from './lib/loaders/PointCloudLoader';
 export { CopcStreamingLoader } from './lib/loaders/CopcStreamingLoader';
 export { EptStreamingLoader } from './lib/loaders/EptStreamingLoader';
 export { PointCloudManager } from './lib/layers/PointCloudManager';
+export { parseVpc, readVpc } from './lib/loaders/vpc';
+export type {
+  VpcBbox,
+  VpcSkippedTile,
+  VpcSource,
+  VpcTile,
+  VpcTileInput,
+  VpcTileSet,
+} from './lib/loaders/vpc';
 export {
   ColorSchemeProcessor,
   getClassificationName,
