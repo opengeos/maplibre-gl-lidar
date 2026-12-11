@@ -174,7 +174,7 @@ describe('PanelBuilder elevation filter', () => {
         pointClouds: [{ ...tileSet, heightsKnown: true, bounds }],
       } as unknown as LidarState);
     };
-    return { panel, onElevationRangeChange, read };
+    return { base, panel, onElevationRangeChange, read };
   }
 
   afterEach(() => {
@@ -212,6 +212,16 @@ describe('PanelBuilder elevation filter', () => {
     onElevationRangeChange.mockClear();
 
     read(240, 320, [260, 300]);
+
+    expect(onElevationRangeChange).not.toHaveBeenCalled();
+  });
+
+  it('keeps a range set from code before any tile is read', () => {
+    const { base, onElevationRangeChange, read } = setupFilter();
+    // As LidarControl.setElevationRange() does, on the state the panel holds.
+    base.elevationRange = [270, 280];
+
+    read(250, 300, base.elevationRange);
 
     expect(onElevationRangeChange).not.toHaveBeenCalled();
   });

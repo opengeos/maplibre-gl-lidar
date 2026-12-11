@@ -74,6 +74,8 @@ export class PanelBuilder {
   private _elevationRangeAuto = false;
   /** The range last applied automatically; unset while heights are unknown */
   private _elevationAppliedRange?: [number, number];
+  /** The range already set when the filter was ticked */
+  private _elevationRangeAtTick: [number, number] | null = null;
   private _zOffsetCheckbox?: HTMLInputElement;
   private _zOffsetSlider?: RangeSlider;
   private _zOffsetSliderContainer?: HTMLElement;
@@ -594,6 +596,7 @@ export class PanelBuilder {
         this._elevationSlider?.setRange(newBounds.min, newBounds.max);
         this._elevationRangeAuto = true;
         this._elevationAppliedRange = undefined;
+        this._elevationRangeAtTick = this._state.elevationRange ?? null;
         // A tile set has no heights until a tile is read, and a range taken
         // from its placeholder would hide every point.
         if (this._hasKnownHeights()) this._followElevationBounds(newBounds);
@@ -715,8 +718,12 @@ export class PanelBuilder {
   /** Applies the full elevation range to the filter, if it is not already. */
   private _followElevationBounds({ min, max }: { min: number; max: number }): void {
     const applied = this._elevationAppliedRange;
-    const current = this._state.elevationRange;
-    if (applied && (current?.[0] !== applied[0] || current[1] !== applied[1])) {
+    const current = this._state.elevationRange ?? null;
+    // Before anything is applied, any new range (even an equal one) is not ours.
+    const overridden = applied
+      ? current?.[0] !== applied[0] || current[1] !== applied[1]
+      : current !== this._elevationRangeAtTick;
+    if (overridden) {
       // Changed some other way, e.g. by setElevationRange(): leave it be.
       this._elevationRangeAuto = false;
       return;

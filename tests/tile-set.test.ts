@@ -287,6 +287,19 @@ describe('PointCloudManager groups', () => {
     expect(color('a', 2)).toEqual(alone);
   });
 
+  it('reports a removal that only changes the selected color bounds', () => {
+    const { manager } = setupManager();
+    manager.updateGroupMember('set', 'a', cloud([0, 10, 20]));
+    manager.addPointCloud('lone', cloud([100, 200]));
+    const lone = manager.getLastComputedBounds();
+    manager.updateGroupMember('set', 'b', cloud([0, 10, 20]));
+    expect(manager.getLastComputedBounds()).not.toEqual(lone);
+
+    expect(manager.removePointCloud('b')).toBe(true);
+
+    expect(manager.getLastComputedBounds()).toEqual(lone);
+  });
+
   it('keeps the one absolute endpoint that is set', () => {
     const { manager } = setupManager();
     manager.setColorRange({ mode: 'absolute', absoluteMin: -50 });
