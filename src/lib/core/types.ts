@@ -87,6 +87,11 @@ export interface PointCloudInfo {
   wkt?: string;
   /** Number of tiles, set only for a virtual point cloud */
   tileCount?: number;
+  /**
+   * False for a virtual point cloud until a tile header has been read: its
+   * `bounds.minZ` and `bounds.maxZ` are placeholders until then.
+   */
+  heightsKnown?: boolean;
 }
 
 /**

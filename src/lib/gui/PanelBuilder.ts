@@ -70,8 +70,10 @@ export class PanelBuilder {
   private _pickableCheckbox?: HTMLInputElement;
   private _elevationSlider?: DualRangeSlider;
   private _elevationCheckbox?: HTMLInputElement;
-  /** The filter is checked, but no heights are known to apply it to yet */
-  private _elevationFilterPending = false;
+  /** The elevation filter still spans everything: the user has not narrowed it */
+  private _elevationRangeAuto = false;
+  /** The range last applied automatically; unset while heights are unknown */
+  private _elevationAppliedRange?: [number, number];
   private _zOffsetCheckbox?: HTMLInputElement;
   private _zOffsetSlider?: RangeSlider;
   private _zOffsetSliderContainer?: HTMLElement;
@@ -244,10 +246,8 @@ export class PanelBuilder {
       // If filter is not active, reset range to full bounds
       if (!this._elevationCheckbox?.checked) {
         this._elevationSlider.setRange(bounds.min, bounds.max);
-      } else if (this._elevationFilterPending && this._hasKnownHeights()) {
-        this._elevationFilterPending = false;
-        this._elevationSlider.setRange(bounds.min, bounds.max);
-        this._callbacks.onElevationRangeChange([bounds.min, bounds.max]);
+      } else if (this._elevationRangeAuto && this._hasKnownHeights()) {
+        this._followElevationBounds(bounds);
       }
     }
 
@@ -573,7 +573,8 @@ export class PanelBuilder {
       valueLow: bounds.min,
       valueHigh: bounds.max,
       onChange: (low, high) => {
-        if (checkbox.checked && !this._elevationFilterPending) {
+        if (checkbox.checked && this._hasKnownHeights()) {
+          this._elevationRangeAuto = false;
           this._callbacks.onElevationRangeChange([low, high]);
         }
       },
@@ -591,16 +592,13 @@ export class PanelBuilder {
         const newBounds = this._getElevationBounds();
         this._elevationSlider?.setBounds(newBounds.min, newBounds.max);
         this._elevationSlider?.setRange(newBounds.min, newBounds.max);
+        this._elevationRangeAuto = true;
+        this._elevationAppliedRange = undefined;
         // A tile set has no heights until a tile is read, and a range taken
         // from its placeholder would hide every point.
-        this._elevationFilterPending = !this._hasKnownHeights();
-        // Apply current range
-        const range = this._elevationSlider?.getRange();
-        if (range && !this._elevationFilterPending) {
-          this._callbacks.onElevationRangeChange(range);
-        }
+        if (this._hasKnownHeights()) this._followElevationBounds(newBounds);
       } else {
-        this._elevationFilterPending = false;
+        this._elevationRangeAuto = false;
         this._callbacks.onElevationRangeChange(null);
       }
     });
@@ -714,10 +712,25 @@ export class PanelBuilder {
     return group;
   }
 
+  /** Applies the full elevation range to the filter, if it is not already. */
+  private _followElevationBounds({ min, max }: { min: number; max: number }): void {
+    const applied = this._elevationAppliedRange;
+    const current = this._state.elevationRange;
+    if (applied && (current?.[0] !== applied[0] || current[1] !== applied[1])) {
+      // Changed some other way, e.g. by setElevationRange(): leave it be.
+      this._elevationRangeAuto = false;
+      return;
+    }
+    if (applied?.[0] === min && applied[1] === max) return;
+    this._elevationAppliedRange = [min, max];
+    this._elevationSlider?.setRange(min, max);
+    this._callbacks.onElevationRangeChange([min, max]);
+  }
+
   /** The point clouds whose heights are known: not a tile set yet to read one. */
   private _cloudsWithHeights(): LidarState['pointClouds'] {
     return this._state.pointClouds.filter(
-      ({ tileCount, bounds }) => !tileCount || bounds.minZ !== 0 || bounds.maxZ !== 0,
+      ({ heightsKnown }) => heightsKnown !== false,
     );
   }
 

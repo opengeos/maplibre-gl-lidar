@@ -1297,6 +1297,7 @@ export class LidarControl implements IControl {
         hasClassification: true,
         source: typeof source === 'string' ? source : sourceName || name,
         tileCount: tiles.length,
+        heightsKnown: false,
       };
 
       this._startTileSet(id, tiles, options);
@@ -1448,7 +1449,12 @@ export class LidarControl implements IControl {
         this._copcViewportRequestIds.delete(tileId);
         this._eptViewportRequestIds.delete(tileId);
         this._eptLastViewport.delete(tileId);
-        this._pointCloudManager?.removePointCloud(tileId);
+        // The tiles left may be recolored without loading anything new.
+        if (this._pointCloudManager?.removePointCloud(tileId)) {
+          this._updateComputedColorBounds();
+          this._panelBuilder?.updateState(this._state);
+          this._emit('statechange');
+        }
       },
     };
   }
@@ -1467,7 +1473,9 @@ export class LidarControl implements IControl {
 
     this.setState({
       pointClouds: this._state.pointClouds.map((pc) =>
-        pc.id === setId ? { ...pc, bounds: { ...pc.bounds, minZ: nextMin, maxZ: nextMax } } : pc
+        pc.id === setId
+          ? { ...pc, heightsKnown: true, bounds: { ...pc.bounds, minZ: nextMin, maxZ: nextMax } }
+          : pc
       ),
     });
     this._panelBuilder?.updateState(this._state);
@@ -1820,6 +1828,8 @@ export class LidarControl implements IControl {
       }
 
       let nodesToLoad = await eptLoader.selectNodesForViewport(viewport);
+      // A pause or a newer viewport may have arrived meanwhile.
+      if (this._eptViewportRequestIds.get(datasetId) !== currentRequestId) return;
 
       let resetSucceeded = false;
       const loadedPoints = eptLoader.getLoadedPointCount();
@@ -1839,6 +1849,7 @@ export class LidarControl implements IControl {
         resetSucceeded = eptLoader.resetLoadedData();
         if (resetSucceeded) {
           nodesToLoad = await eptLoader.selectNodesForViewport(viewport);
+          if (this._eptViewportRequestIds.get(datasetId) !== currentRequestId) return;
         }
       }
 
@@ -1847,6 +1858,7 @@ export class LidarControl implements IControl {
       if (!budgetReached && coverageRatio < 0.1 && nodesToLoad.length === 0) {
         // Force another subtree discovery pass
         nodesToLoad = await eptLoader.selectNodesForViewport(viewport);
+        if (this._eptViewportRequestIds.get(datasetId) !== currentRequestId) return;
       }
 
       for (const node of nodesToLoad) {
@@ -2099,6 +2111,7 @@ export class LidarControl implements IControl {
           return;
         }
         nodesToLoad = await streamingLoader.selectNodesForViewport(viewport);
+        if (this._copcViewportRequestIds.get(datasetId) !== currentRequestId) return;
       }
 
       // Queue nodes for loading

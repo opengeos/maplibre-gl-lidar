@@ -282,7 +282,7 @@ describe('PointCloudManager groups', () => {
     manager.updateGroupMember('set', 'b', cloud([100, 200, 300]));
     expect(color('a', 2)).not.toEqual(alone);
 
-    manager.removePointCloud('b');
+    expect(manager.removePointCloud('b')).toBe(true);
 
     expect(color('a', 2)).toEqual(alone);
   });
@@ -527,6 +527,31 @@ describe('LidarControl tile sets', () => {
 
     expect(info.bounds.maxX).toBeCloseTo(180.1);
     expect(fitBounds.mock.calls[0][0][1][0]).toBeCloseTo(180.1);
+  });
+
+  it('leaves the queue alone when a pause overtakes an EPT node selection', async () => {
+    const control = new LidarControl({ autoZoom: false });
+    const loader = new EptStreamingLoader('https://example.com/d/ept.json');
+    const internals = control as unknown as {
+      _eptStreamingLoaders: Map<string, EptStreamingLoader>;
+      _eptViewportRequestIds: Map<string, number>;
+      _handleViewportChangeForEptStreaming(viewport: unknown, id: string): Promise<void>;
+    };
+    internals._eptStreamingLoaders.set('a', loader);
+    vi.spyOn(loader, 'selectNodesForViewport').mockImplementation(async () => {
+      internals._eptViewportRequestIds.set('a', 99);
+      return [{} as never];
+    });
+    const queueNode = vi.spyOn(loader, 'queueNode').mockImplementation(() => {});
+    const reset = vi.spyOn(loader, 'resetLoadedData');
+
+    await internals._handleViewportChangeForEptStreaming(
+      { bounds: [0, 0, 1, 1], center: [0.5, 0.5], zoom: 15, pitch: 0, targetDepth: 3 },
+      'a'
+    );
+
+    expect(queueNode).not.toHaveBeenCalled();
+    expect(reset).not.toHaveBeenCalled();
   });
 
   it('reports an unreadable list as a load error', async () => {

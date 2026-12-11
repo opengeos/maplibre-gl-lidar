@@ -234,14 +234,16 @@ export class PointCloudManager {
    * Removes a point cloud from the visualization.
    *
    * @param id - ID of the point cloud to remove
+   * @returns True when the cloud was in a group whose shared color bounds
+   *   moved, so the rest of the group was recolored
    */
-  removePointCloud(id: string): void {
+  removePointCloud(id: string): boolean {
     const group = this._groups.get(id);
     if (group) {
       // Dropped first, so the members left are not recolored one by one.
       this._groups.delete(id);
       for (const memberId of [...group.members]) this.removePointCloud(memberId);
-      return;
+      return false;
     }
     const groupId = this._groupOf.get(id);
     if (groupId !== undefined) {
@@ -259,12 +261,12 @@ export class PointCloudManager {
     if (this._globalColorBounds.delete(id)) this._reselectBounds();
 
     const owner = groupId === undefined ? undefined : this._groups.get(groupId);
-    if (owner && this._refreshGroupBounds(owner)) {
-      for (const memberId of owner.members) {
-        this._recolor(memberId);
-        this._createLayer(memberId);
-      }
+    if (!owner || !this._refreshGroupBounds(owner)) return false;
+    for (const memberId of owner.members) {
+      this._recolor(memberId);
+      this._createLayer(memberId);
     }
+    return true;
   }
 
   /**
