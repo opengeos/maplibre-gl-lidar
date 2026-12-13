@@ -6,6 +6,7 @@ import type { PointCloudData } from '../loaders/types';
 import type { ColorScheme, PointCloudBounds, ColormapName, ColorRangeConfig } from '../core/types';
 import type { PointCloudLayerOptions, PickedPointInfo, PointCloudStyleOverride } from './types';
 import { ColorSchemeProcessor } from '../colorizers/ColorScheme';
+import { computePercentileBounds } from '../utils/helpers';
 
 /**
  * Internal point cloud data with computed colors
@@ -29,6 +30,25 @@ interface ManagedPointCloud {
 const COLOR_OVERRIDE_KEYS = ['colorScheme', 'colormap', 'colorRange'] as const;
 
 /**
+ * Clouds drawn and styled as one, e.g. the open tiles of a virtual point cloud.
+ * They share visibility, opacity, style and the elevation or intensity range
+ * their colors span.
+ */
+interface PointCloudGroup {
+  members: Set<string>;
+  visible: boolean;
+  opacityOverride: number | null;
+  styleOverride: PointCloudStyleOverride | null;
+  /** Shared color bounds, or null until computed */
+  bounds: { min: number; max: number } | null;
+  /** Whether a member had intensities when the bounds were last refreshed */
+  hasIntensity: boolean;
+}
+
+/** Most values sampled to find a group's shared color bounds. */
+const GROUP_SAMPLE_SIZE = 100_000;
+
+/**
  * Manages deck.gl PointCloudLayer instances for visualization.
  */
 export class PointCloudManager {
@@ -36,6 +56,9 @@ export class PointCloudManager {
   private _pointClouds: Map<string, ManagedPointCloud>;
   private _options: PointCloudLayerOptions;
   private _colorProcessor: ColorSchemeProcessor;
+  private _groups = new Map<string, PointCloudGroup>();
+  /** Member cloud id to its group id */
+  private _groupOf = new Map<string, string>();
   private _lastComputedBounds?: { min: number; max: number };
   /** Color bounds of each cloud that follows the manager-wide color settings */
   private _globalColorBounds = new Map<string, { min: number; max: number }>();
@@ -79,13 +102,30 @@ export class PointCloudManager {
     data: PointCloudData,
     override: PointCloudStyleOverride | null,
   ): Uint8Array {
+    const group = this._groups.get(this._groupOf.get(id) ?? '');
+    // An intensity range means nothing to a member colored by elevation for
+    // want of intensities.
+    const unshared =
+      !!group &&
+      (override?.colorScheme ?? this._options.colorScheme) === 'intensity' &&
+      !data.hasIntensity &&
+      this._groupHasIntensity(group);
+    const shared = unshared ? undefined : group?.bounds;
     const result = this._colorProcessor.getColorsWithBounds(
       data,
       override?.colorScheme ?? this._options.colorScheme,
       {
         usePercentile: this._options.usePercentile,
         colormap: override?.colormap ?? this._options.colormap,
-        colorRange: override?.colorRange ?? this._options.colorRange,
+        colorRange: shared
+          ? {
+              mode: 'absolute',
+              percentileLow: 2,
+              percentileHigh: 98,
+              absoluteMin: shared.min,
+              absoluteMax: shared.max,
+            }
+          : override?.colorRange ?? this._options.colorRange,
         hiddenClassifications: this._options.hiddenClassifications,
         classificationStyles: this._options.classificationStyles,
       },
@@ -196,8 +236,23 @@ export class PointCloudManager {
    * Removes a point cloud from the visualization.
    *
    * @param id - ID of the point cloud to remove
+   * @returns True when the cloud was in a group and removing it moved the
+   *   group's shared color bounds (recoloring the rest) or the bounds from
+   *   {@link getLastComputedBounds}
    */
-  removePointCloud(id: string): void {
+  removePointCloud(id: string): boolean {
+    const group = this._groups.get(id);
+    if (group) {
+      // Dropped first, so the members left are not recolored one by one.
+      this._groups.delete(id);
+      for (const memberId of [...group.members]) this.removePointCloud(memberId);
+      return false;
+    }
+    const groupId = this._groupOf.get(id);
+    if (groupId !== undefined) {
+      this._groups.get(groupId)?.members.delete(id);
+      this._groupOf.delete(id);
+    }
     const pc = this._pointClouds.get(id);
     if (pc) {
       // Remove all chunk layers
@@ -206,7 +261,20 @@ export class PointCloudManager {
       }
     }
     this._pointClouds.delete(id);
+    const selected = this._lastComputedBounds;
     if (this._globalColorBounds.delete(id)) this._reselectBounds();
+
+    const owner = groupId === undefined ? undefined : this._groups.get(groupId);
+    if (!owner) return false;
+    const moved = this._refreshGroupBounds(owner);
+    if (moved) {
+      for (const memberId of owner.members) {
+        this._recolor(memberId);
+        this._createLayer(memberId);
+      }
+    }
+    const current = this._lastComputedBounds;
+    return moved || current?.min !== selected?.min || current?.max !== selected?.max;
   }
 
   /**
@@ -225,7 +293,150 @@ export class PointCloudManager {
    * @returns Array of point cloud IDs
    */
   getPointCloudIds(): string[] {
-    return Array.from(this._pointClouds.keys());
+    const ids = Array.from(this._pointClouds.keys()).filter((id) => !this._groupOf.has(id));
+    return [...ids, ...this._groups.keys()];
+  }
+
+  /**
+   * Starts a group of clouds that are drawn and styled as one. The group's id
+   * works with the per-cloud visibility, opacity and style methods and with
+   * {@link removePointCloud}.
+   *
+   * @param groupId - Unique identifier for the group
+   */
+  addGroup(groupId: string): void {
+    this._groups.set(groupId, {
+      members: new Set(),
+      visible: true,
+      opacityOverride: null,
+      styleOverride: null,
+      bounds: null,
+      hasIntensity: false,
+    });
+  }
+
+  /**
+   * Adds or updates one cloud of a group.
+   *
+   * @param groupId - The group, from {@link addGroup}
+   * @param memberId - Unique identifier for the cloud within the manager
+   * @param data - Point cloud data
+   */
+  updateGroupMember(groupId: string, memberId: string, data: PointCloudData): void {
+    const group = this._groups.get(groupId);
+    if (!group) return;
+    const existing = this._pointClouds.get(memberId);
+    group.members.add(memberId);
+    this._groupOf.set(memberId, groupId);
+    this._pointClouds.set(memberId, {
+      id: memberId,
+      data,
+      colors: new Uint8Array(0),
+      coordinateOrigin: data.coordinateOrigin,
+      visible: group.visible,
+      opacityOverride: group.opacityOverride,
+      chunkCount: existing?.chunkCount ?? 0,
+      styleOverride: group.styleOverride,
+    });
+
+    // Recolor the other members only when the shared bounds really move.
+    const moved = this._refreshGroupBounds(group);
+    for (const id of moved ? group.members : [memberId]) {
+      this._recolor(id);
+      this._createLayer(id);
+    }
+  }
+
+  /**
+   * Recomputes a group's shared bounds, keeping the old ones while they are
+   * within 2% of the new.
+   *
+   * @returns Whether they moved, or the group gained or lost its intensities
+   *   (which decides who shares them), so every member needs new colors
+   */
+  private _refreshGroupBounds(group: PointCloudGroup): boolean {
+    const previous = group.bounds;
+    const next = this._computeGroupBounds(group);
+    const tolerance = previous ? (previous.max - previous.min) * 0.02 : 0;
+    const hasIntensity = this._groupHasIntensity(group);
+    const moved =
+      hasIntensity !== group.hasIntensity ||
+      !previous ||
+      !next ||
+      Math.abs(next.min - previous.min) > tolerance ||
+      Math.abs(next.max - previous.max) > tolerance;
+    if (moved) group.bounds = next;
+    group.hasIntensity = hasIntensity;
+    return moved;
+  }
+
+  private _groupHasIntensity(group: PointCloudGroup): boolean {
+    return [...group.members].some((id) => this._pointClouds.get(id)?.data.hasIntensity);
+  }
+
+  private _recolor(id: string): void {
+    const pc = this._pointClouds.get(id);
+    if (!pc) return;
+    const colors =
+      pc.data.pointCount > 0
+        ? this._computeColors(id, pc.data, pc.styleOverride)
+        : new Uint8Array(0);
+    this._pointClouds.set(id, { ...pc, colors });
+  }
+
+  /**
+   * The range the colors of a group's members span: the user's absolute range
+   * when set, otherwise percentiles of a sample of all their points. Null for
+   * color schemes that have no range.
+   */
+  private _computeGroupBounds(group: PointCloudGroup): { min: number; max: number } | null {
+    const scheme = group.styleOverride?.colorScheme ?? this._options.colorScheme;
+    if (scheme === 'classification' || scheme === 'rgb') return null;
+    const range = group.styleOverride?.colorRange ?? this._options.colorRange;
+    const absolute = range?.mode === 'absolute' ? range : undefined;
+    if (absolute?.absoluteMin !== undefined && absolute.absoluteMax !== undefined) {
+      return { min: absolute.absoluteMin, max: absolute.absoluteMax };
+    }
+
+    const clouds = [...group.members]
+      .map((id) => this._pointClouds.get(id)?.data)
+      .filter((data): data is PointCloudData => !!data && data.pointCount > 0);
+    // Members without intensities have a zero-filled array; as the colorizer
+    // does, go by elevation when there are none to sample.
+    const byIntensity = scheme === 'intensity' && this._groupHasIntensity(group);
+    // A streamed cloud's buffers also hold zeroed space for nodes still being
+    // downloaded; only the loaded runs are real points.
+    const runs = clouds.filter((data) => !byIntensity || data.hasIntensity).flatMap((data) =>
+      (data.nodeRanges ?? [{ start: 0, count: data.pointCount }]).map((range) => ({
+        data,
+        ...range,
+      })),
+    );
+    const total = runs.reduce((sum, run) => sum + run.count, 0);
+    if (total === 0) return null;
+
+    const stride = Math.ceil(total / GROUP_SAMPLE_SIZE);
+    const sample: number[] = [];
+    for (const { data, start, count } of runs) {
+      const intensities = byIntensity ? data.intensities : undefined;
+      for (let i = start; i < start + count; i += stride) {
+        sample.push(intensities ? intensities[i] : data.positions[i * 3 + 2]);
+      }
+    }
+
+    const values = Float32Array.from(sample);
+    if (absolute) {
+      // Only the end the user left open comes from the data.
+      const data = computePercentileBounds(values, 0, 100);
+      return { min: absolute.absoluteMin ?? data.min, max: absolute.absoluteMax ?? data.max };
+    }
+
+    const full = !range && !this._options.usePercentile;
+    return computePercentileBounds(
+      values,
+      full ? 0 : range?.percentileLow ?? 2,
+      full ? 100 : range?.percentileHigh ?? 98,
+    );
   }
 
   /**
@@ -265,6 +476,7 @@ export class PointCloudManager {
       hiddenClassificationsChanged ||
       classificationStylesChanged
     ) {
+      for (const group of this._groups.values()) group.bounds = this._computeGroupBounds(group);
       for (const [id, pc] of this._pointClouds) {
         this._pointClouds.set(id, { ...pc, colors: this._computeColors(id, pc.data, pc.styleOverride) });
       }
@@ -296,6 +508,7 @@ export class PointCloudManager {
         this._pointClouds.set(id, { ...pc, opacityOverride: null });
       }
     }
+    for (const group of this._groups.values()) group.opacityOverride = null;
     this.updateStyle({ opacity });
   }
 
@@ -378,6 +591,12 @@ export class PointCloudManager {
    * @param visible - Whether the point cloud should be visible
    */
   setPointCloudVisibility(id: string, visible: boolean): void {
+    const group = this._groups.get(id);
+    if (group) {
+      group.visible = visible;
+      for (const memberId of group.members) this.setPointCloudVisibility(memberId, visible);
+      return;
+    }
     const pc = this._pointClouds.get(id);
     if (pc) {
       this._pointClouds.set(id, { ...pc, visible });
@@ -392,6 +611,8 @@ export class PointCloudManager {
    * @returns Whether the point cloud is visible, or undefined if not found
    */
   getPointCloudVisibility(id: string): boolean | undefined {
+    const group = this._groups.get(id);
+    if (group) return group.visible;
     return this._pointClouds.get(id)?.visible;
   }
 
@@ -402,6 +623,12 @@ export class PointCloudManager {
    * @param opacity - Opacity value (0-1), or null to use global opacity
    */
   setPointCloudOpacity(id: string, opacity: number | null): void {
+    const group = this._groups.get(id);
+    if (group) {
+      group.opacityOverride = opacity;
+      for (const memberId of group.members) this.setPointCloudOpacity(memberId, opacity);
+      return;
+    }
     const pc = this._pointClouds.get(id);
     if (pc) {
       this._pointClouds.set(id, { ...pc, opacityOverride: opacity });
@@ -416,6 +643,8 @@ export class PointCloudManager {
    * @returns Opacity value (0-1), or undefined if not found
    */
   getPointCloudOpacity(id: string): number | undefined {
+    const group = this._groups.get(id);
+    if (group) return group.opacityOverride ?? this._options.opacity;
     const pc = this._pointClouds.get(id);
     if (!pc) return undefined;
     return pc.opacityOverride ?? this._options.opacity;
@@ -431,6 +660,21 @@ export class PointCloudManager {
    * @param style - The overrides, or null to clear them
    */
   setPointCloudStyle(id: string, style: PointCloudStyleOverride | null): void {
+    const group = this._groups.get(id);
+    if (group) {
+      group.styleOverride = normalizeStyleOverride(style);
+      for (const memberId of group.members) {
+        const member = this._pointClouds.get(memberId)!;
+        this._pointClouds.set(memberId, { ...member, styleOverride: group.styleOverride });
+      }
+      group.bounds = this._computeGroupBounds(group);
+      for (const memberId of group.members) {
+        this._recolor(memberId);
+        this._createLayer(memberId);
+      }
+      this._reselectBounds();
+      return;
+    }
     const pc = this._pointClouds.get(id);
     if (!pc) return;
     const styleOverride = normalizeStyleOverride(style);
@@ -452,6 +696,8 @@ export class PointCloudManager {
    *   manager-wide options), or undefined if not found
    */
   getPointCloudStyle(id: string): PointCloudStyleOverride | undefined {
+    const group = this._groups.get(id);
+    if (group) return cloneStyleOverride(group.styleOverride) ?? {};
     const pc = this._pointClouds.get(id);
     if (!pc) return undefined;
     return cloneStyleOverride(pc.styleOverride) ?? {};
@@ -468,6 +714,8 @@ export class PointCloudManager {
       }
     }
     this._pointClouds.clear();
+    this._groups.clear();
+    this._groupOf.clear();
     this._globalColorBounds.clear();
     this._lastComputedBounds = undefined;
   }
@@ -657,7 +905,7 @@ export class PointCloudManager {
         if (info.index >= 0 && info.picked && info.index < originalIndices.length) {
           const originalIndex = originalIndices[info.index];
           const pointInfo: PickedPointInfo = {
-            pointCloudId: id,
+            pointCloudId: this._groupOf.get(id) ?? id,
             index: originalIndex,
             longitude: coordinateOrigin[0] + chunkPositions[info.index * 3],
             latitude: coordinateOrigin[1] + chunkPositions[info.index * 3 + 1],

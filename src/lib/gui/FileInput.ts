@@ -17,8 +17,8 @@ export class FileInput {
 
   constructor(options: FileInputOptions) {
     this._options = {
-      accept: '.las,.laz',
-      label: 'Drop LAS/LAZ file here or click to browse',
+      accept: '.las,.laz,.vpc',
+      label: 'Drop LAS/LAZ/VPC file here or click to browse',
       ...options,
     };
   }
@@ -107,7 +107,7 @@ export class FileInput {
    * Resets the label to default.
    */
   resetLabel(): void {
-    this.setLabel(this._options.label || 'Drop LAS/LAZ file here or click to browse');
+    this.setLabel(this._options.label || 'Drop LAS/LAZ/VPC file here or click to browse');
   }
 
   /**

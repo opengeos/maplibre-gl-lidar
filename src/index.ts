@@ -9,6 +9,16 @@ export { PointCloudLoader } from './lib/loaders/PointCloudLoader';
 export { CopcStreamingLoader } from './lib/loaders/CopcStreamingLoader';
 export { EptStreamingLoader } from './lib/loaders/EptStreamingLoader';
 export { PointCloudManager } from './lib/layers/PointCloudManager';
+export { parseVpc, readVpc } from './lib/loaders/vpc';
+export type { TileSetLoadOptions } from './lib/core/types';
+export type {
+  VpcBbox,
+  VpcSkippedTile,
+  VpcSource,
+  VpcTile,
+  VpcTileInput,
+  VpcTileSet,
+} from './lib/loaders/vpc';
 export {
   ColorSchemeProcessor,
   getClassificationName,
@@ -107,7 +117,7 @@ export {
   parseLidarSharePayloadFromUrl,
   hasLidarShareParams,
 } from './lib/utils';
-export { isEptUrl, isCopcUrl, isStreamedPointCloudUrl } from './lib/utils/point-cloud-url';
+export { isEptUrl, isCopcUrl, isVpcUrl, isStreamedPointCloudUrl } from './lib/utils/point-cloud-url';
 
 export type {
   LidarShareMapState,

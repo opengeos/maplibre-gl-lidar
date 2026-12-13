@@ -113,6 +113,7 @@ export class LidarLayerAdapter implements CustomLayerAdapter {
   setVisibility(layerId: string, visible: boolean): void {
     const manager = (this._lidarControl as any)._pointCloudManager;
     manager?.setPointCloudVisibility(layerId, visible);
+    (this._lidarControl as any)._refreshFootprints(layerId);
   }
 
   /**
@@ -124,6 +125,7 @@ export class LidarLayerAdapter implements CustomLayerAdapter {
   setOpacity(layerId: string, opacity: number): void {
     const manager = (this._lidarControl as any)._pointCloudManager;
     manager?.setPointCloudOpacity(layerId, opacity);
+    (this._lidarControl as any)._refreshFootprints(layerId);
   }
 
   /**
