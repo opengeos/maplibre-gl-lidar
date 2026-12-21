@@ -205,6 +205,14 @@ export interface LidarControlOptions {
   colorScheme?: ColorScheme;
 
   /**
+   * Extra point attributes (e.g. 'Amplitude') offered in the "Color By" menu,
+   * as named in the point cloud file. Point clouds without an attribute are
+   * drawn grey when colored by it.
+   * @default []
+   */
+  colorAttributes?: string[];
+
+  /**
    * Whether to use percentile range (2-98%) for elevation/intensity coloring.
    * When true, outliers are clipped for better color distribution.
    * @default true
@@ -241,6 +249,14 @@ export interface LidarControlOptions {
    * @default null
    */
   elevationRange?: [number, number] | null;
+
+  /**
+   * Range filter [min, max] or null for no filter. Excludes points whose
+   * value for the current `colorScheme` falls outside this range. Resets to
+   * `null` whenever the color scheme's domain changes or it switches to elevation.
+   * @default null
+   */
+  filterRange?: [number, number] | null;
 
   /**
    * Whether points are pickable (enables hover/click interactions)
@@ -401,9 +417,13 @@ export interface LidarState {
   showColorbar: boolean;
   /** Computed color bounds for colorbar display */
   computedColorBounds?: { min: number; max: number };
+  /** Full range of the color-by attribute's values, when coloring by a custom attribute */
+  attributeDataBounds?: { min: number; max: number };
   /** Whether to use percentile range (2-98%) for elevation/intensity coloring */
   usePercentile: boolean;
   elevationRange: [number, number] | null;
+  /** Range filter for the current color scheme, [min, max] or null for no filter */
+  filterRange: [number, number] | null;
   pointBudget: number;
   pickable: boolean;
   loading: boolean;

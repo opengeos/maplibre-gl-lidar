@@ -37,14 +37,23 @@ import {
   parseLidarSharePayloadFromUrl,
 } from '../utils/share-url';
 import {
+  colorSchemeToDomainKey,
   getAvailableClassifications,
   getClassificationName,
+  isGradientColorScheme,
   type ClassificationStyles,
 } from '../colorizers/ColorScheme';
 import { isCopcUrl, isEptUrl, isVpcUrl } from '../utils/point-cloud-url';
 import { readVpc, type VpcSource, type VpcTile } from '../loaders/vpc';
 import { TileSet, type TileHandle } from '../layers/TileSet';
 import { PathLayer } from '@deck.gl/layers';
+
+/**
+ * Checks whether two optional bounds are equal.
+ */
+function boundsEqual(a?: { min: number; max: number }, b?: { min: number; max: number }): boolean {
+  return a === b || (a !== undefined && b !== undefined && a.min === b.min && a.max === b.max);
+}
 
 /**
  * Default options for the LidarControl
@@ -71,12 +80,14 @@ const DEFAULT_OPTIONS: Required<
   minPointSizeMeters: 0,
   opacity: 1.0,
   colorScheme: 'elevation',
+  colorAttributes: [],
   usePercentile: true,
   colormap: 'viridis',
   colorRange: { mode: 'percentile', percentileLow: 2, percentileHigh: 98 },
   showColorbar: true,
   pointBudget: 1000000,
   elevationRange: null,
+  filterRange: null,
   pickable: false,
   autoZoom: true,
   pickInfoFields: undefined, // Show all fields by default
@@ -224,6 +235,7 @@ export class LidarControl implements IControl {
       showColorbar: this._options.showColorbar ?? true,
       usePercentile: this._options.usePercentile,
       elevationRange: this._options.elevationRange,
+      filterRange: this._options.filterRange,
       pointBudget: this._options.pointBudget,
       pickable: this._options.pickable,
       loading: false,
@@ -266,6 +278,7 @@ export class LidarControl implements IControl {
       colorScheme: this._state.colorScheme,
       usePercentile: this._state.usePercentile,
       elevationRange: this._state.elevationRange,
+      filterRange: this._state.filterRange,
       pickable: this._state.pickable,
       zOffset: this._state.zOffset,
       classificationStyles: this._state.classificationStyles,
@@ -431,6 +444,12 @@ export class LidarControl implements IControl {
       );
     } else {
       this.clearElevationRange();
+    }
+
+    if (visualization.filterRange) {
+      this.setFilterRange(visualization.filterRange[0], visualization.filterRange[1]);
+    } else {
+      this.clearFilterRange();
     }
 
     this.setPickable(visualization.pickable);
@@ -1075,6 +1094,7 @@ export class LidarControl implements IControl {
       // Setup callback for when points are loaded
       streamingLoader.setOnPointsLoaded((data) => {
         this._pointCloudManager?.updatePointCloud(id, data);
+        this._refreshAttributeColorBounds();
 
         // Auto Z offset: use bounds.minZ from the COPC header (reliable source)
         if (this._options.autoZOffset && !this._manualZOffset && !autoZOffsetApplied && data.bounds) {
@@ -1632,6 +1652,7 @@ export class LidarControl implements IControl {
       // Setup callback for when points are loaded
       eptLoader.setOnPointsLoaded((data) => {
         this._pointCloudManager?.updatePointCloud(id, data);
+        this._refreshAttributeColorBounds();
 
         // Auto Z offset
         if (this._options.autoZOffset && !this._manualZOffset && !autoZOffsetApplied && data.bounds) {
@@ -2348,7 +2369,9 @@ export class LidarControl implements IControl {
 
   /**
    * Sets the color scheme.
-   * Automatically switches colormap and resets color range when changing between elevation and intensity.
+   * Automatically switches colormap when changing to or from intensity, and resets
+   * the color range and range filter when changing between gradient domains
+   * (elevation, intensity, or a custom attribute).
    *
    * @param scheme - Color scheme to apply
    */
@@ -2357,31 +2380,35 @@ export class LidarControl implements IControl {
     this._state.colorScheme = scheme;
     this._pointCloudManager?.setColorScheme(scheme);
 
-    // Auto-switch colormap and reset color range when changing between elevation and intensity
-    if (typeof scheme === 'string' && typeof previousScheme === 'string') {
-      const isNewElevationOrIntensity = scheme === 'elevation' || scheme === 'intensity';
-      const wasElevationOrIntensity = previousScheme === 'elevation' || previousScheme === 'intensity';
-      const switchedBetweenElevationAndIntensity = isNewElevationOrIntensity && wasElevationOrIntensity && scheme !== previousScheme;
+    // Auto-switch colormap and reset color range and range filter when changing between domains
+    const domainChanged =
+      isGradientColorScheme(scheme) &&
+      isGradientColorScheme(previousScheme) &&
+      colorSchemeToDomainKey(scheme) !== colorSchemeToDomainKey(previousScheme);
+    if (domainChanged) {
+      // Reset color range to default percentile mode
+      this._state.colorRange = {
+        mode: 'percentile',
+        percentileLow: 2,
+        percentileHigh: 98,
+      };
+      this._pointCloudManager?.setColorRange(this._state.colorRange);
+    }
 
-      if (switchedBetweenElevationAndIntensity) {
-        // Reset color range to default percentile mode
-        this._state.colorRange = {
-          mode: 'percentile',
-          percentileLow: 2,
-          percentileHigh: 98,
-        };
-        this._pointCloudManager?.setColorRange(this._state.colorRange);
-      }
+    // Elevation has no range filter (the elevation filter covers it)
+    if ((domainChanged || scheme === 'elevation') && this._state.filterRange !== null) {
+      this._state.filterRange = null;
+      this._pointCloudManager?.setFilterRange(null);
+    }
 
-      if (scheme === 'intensity' && previousScheme !== 'intensity') {
-        // Switch to grayscale for intensity
-        this._state.colormap = 'gray';
-        this._pointCloudManager?.setColormap('gray');
-      } else if (scheme === 'elevation' && previousScheme === 'intensity') {
-        // Switch back to viridis for elevation
-        this._state.colormap = 'viridis';
-        this._pointCloudManager?.setColormap('viridis');
-      }
+    if (scheme === 'intensity' && previousScheme !== 'intensity') {
+      // Switch to grayscale for intensity
+      this._state.colormap = 'gray';
+      this._pointCloudManager?.setColormap('gray');
+    } else if (previousScheme === 'intensity' && isGradientColorScheme(scheme)) {
+      // Switch back to viridis when leaving intensity for another gradient
+      this._state.colormap = 'viridis';
+      this._pointCloudManager?.setColormap('viridis');
     }
 
     // Update computed color bounds for the new scheme
@@ -2478,6 +2505,30 @@ export class LidarControl implements IControl {
   clearElevationRange(): void {
     this._state.elevationRange = null;
     this._pointCloudManager?.setElevationRange(null);
+    this._emit('stylechange');
+    this._emit('statechange');
+  }
+
+  /**
+   * Sets the range filter, excluding points whose value for the current
+   * color scheme falls outside [min, max].
+   *
+   * @param min - Minimum value
+   * @param max - Maximum value
+   */
+  setFilterRange(min: number, max: number): void {
+    this._state.filterRange = [min, max];
+    this._pointCloudManager?.setFilterRange([min, max]);
+    this._emit('stylechange');
+    this._emit('statechange');
+  }
+
+  /**
+   * Clears the range filter.
+   */
+  clearFilterRange(): void {
+    this._state.filterRange = null;
+    this._pointCloudManager?.setFilterRange(null);
     this._emit('stylechange');
     this._emit('statechange');
   }
@@ -2738,28 +2789,53 @@ export class LidarControl implements IControl {
   }
 
   /**
+   * Refreshes the color bounds while streaming, when coloring by a custom
+   * attribute. Its range isn't known until data with the attribute arrives.
+   */
+  private _refreshAttributeColorBounds(): void {
+    if (typeof this._state.colorScheme === 'string') {
+      return;
+    }
+    const { computedColorBounds, attributeDataBounds } = this._state;
+    this._updateComputedColorBounds();
+    if (
+      !boundsEqual(computedColorBounds, this._state.computedColorBounds) ||
+      !boundsEqual(attributeDataBounds, this._state.attributeDataBounds)
+    ) {
+      this._panelBuilder?.updateState(this._state);
+    }
+  }
+
+  /**
    * Updates the computed color bounds based on the current color scheme and range settings.
    * This is used to display accurate min/max values in the colorbar.
    */
   private _updateComputedColorBounds(): void {
     if (this._state.pointClouds.length === 0) {
       this._state.computedColorBounds = undefined;
+      this._state.attributeDataBounds = undefined;
       return;
     }
+
+    // Attribute ranges aren't in the point cloud info, so take the colorizer's
+    // range across all point clouds
+    const colorScheme = this._state.colorScheme;
+    this._state.attributeDataBounds =
+      typeof colorScheme === 'string' ? undefined : this._pointCloudManager?.getDataBounds();
 
     // Get the actual computed bounds from PointCloudManager
     // This returns the real bounds used for coloring (including actual percentile calculations)
     const actualBounds = this._pointCloudManager?.getLastComputedBounds();
     if (actualBounds) {
       this._state.computedColorBounds = actualBounds;
-    } else {
+    } else if (typeof colorScheme !== 'string') {
+      // No point cloud has the attribute (yet)
+      this._state.computedColorBounds = this._state.attributeDataBounds;
+    } else if (colorScheme === 'intensity') {
       // Fallback to data bounds if no computed bounds available
-      const colorScheme = typeof this._state.colorScheme === 'string' ? this._state.colorScheme : 'elevation';
-      if (colorScheme === 'intensity') {
-        this._state.computedColorBounds = this._getIntensityBounds();
-      } else {
-        this._state.computedColorBounds = this._getElevationBounds();
-      }
+      this._state.computedColorBounds = this._getIntensityBounds();
+    } else {
+      this._state.computedColorBounds = this._getElevationBounds();
     }
   }
 
@@ -2876,6 +2952,13 @@ export class LidarControl implements IControl {
             this.clearElevationRange();
           }
         },
+        onFilterRangeChange: (range) => {
+          if (range) {
+            this.setFilterRange(range[0], range[1]);
+          } else {
+            this.clearFilterRange();
+          }
+        },
         onPickableChange: (pickable) => this.setPickable(pickable),
         onZOffsetEnabledChange: (enabled) => this.setZOffsetEnabled(enabled),
         onZOffsetChange: (offset) => this.setZOffset(offset),
@@ -2894,6 +2977,7 @@ export class LidarControl implements IControl {
         sampleData: this._options.sampleData,
         sampleDataLabel: this._options.sampleDataLabel,
         pointSizeReferenceZoom: this._options.pointSizeReferenceZoom,
+        colorAttributes: this._options.colorAttributes,
       }
     );
 

@@ -227,7 +227,7 @@ const showOnlyBuildings = () => {
 </template>
 ```
 
-Available methods: `loadPointCloud`, `unloadPointCloud`, `flyToPointCloud`, `setPointSize`, `setColorScheme`, `setOpacity`, `setPickable`, `setUsePercentile`, `setElevationRange`, `clearElevationRange`, `setZOffset`, `setZOffsetEnabled`, `getShareUrl`, `restoreFromUrl`, `toggle`, `expand`, `collapse`, `getState`, `getPointClouds`, `stopStreaming`, `isStreaming`.
+Available methods: `loadPointCloud`, `unloadPointCloud`, `flyToPointCloud`, `setPointSize`, `setColorScheme`, `setOpacity`, `setPickable`, `setUsePercentile`, `setElevationRange`, `clearElevationRange`, `setFilterRange`, `clearFilterRange`, `setZOffset`, `setZOffsetEnabled`, `getShareUrl`, `restoreFromUrl`, `toggle`, `expand`, `collapse`, `getState`, `getPointClouds`, `stopStreaming`, `isStreaming`.
 
 **Vue examples:** [EPT Streaming](https://mapcn-vue.geoql.in/examples/lidar-ept) · [Classification Filter](https://mapcn-vue.geoql.in/examples/lidar-classification)
 **Full docs:** [@geoql/v-maplibre LidarControl](https://v-maplibre.geoql.in/controls/lidar)
@@ -260,11 +260,13 @@ interface LidarControlOptions {
   minPointSizeMeters?: number; // Minimum point size in meters when pointSizeReferenceZoom is set (default: 0)
   opacity?: number; // Opacity 0-1 (default: 1.0)
   colorScheme?: ColorScheme; // Color scheme (default: 'elevation')
+  colorAttributes?: string[]; // Extra point attributes offered in "Color By", as named in the file (default: [])
   usePercentile?: boolean; // Use 2-98% percentile for coloring (default: true)
   pointBudget?: number; // Max points to display (default: 1000000)
 
   // Filters and adjustments
   elevationRange?: [number, number] | null; // Elevation filter
+  filterRange?: [number, number] | null; // Filter by the color scheme's value, e.g. intensity (default: null)
   zOffsetEnabled?: boolean; // Enable Z offset adjustment (default: false)
   zOffset?: number; // Z offset in meters (default: 0)
   autoZOffset?: boolean; // Shift clouds down to elevation 0; set false when using interleaved with 3D terrain (default: true)
@@ -312,6 +314,8 @@ setUsePercentile(usePercentile: boolean): void
 getUsePercentile(): boolean
 setElevationRange(min: number, max: number): void
 clearElevationRange(): void
+setFilterRange(min: number, max: number): void
+clearFilterRange(): void
 setPickable(pickable: boolean): void
 
 // Z Offset

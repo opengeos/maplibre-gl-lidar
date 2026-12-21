@@ -1,11 +1,16 @@
 import { PointCloudLayer } from '@deck.gl/layers';
-import { COORDINATE_SYSTEM } from '@deck.gl/core';
 import type { PickingInfo } from '@deck.gl/core';
+import { COORDINATE_SYSTEM } from '@deck.gl/core';
 import type { DeckOverlay } from '../core/DeckOverlay';
 import type { PointCloudData } from '../loaders/types';
 import type { ColorScheme, PointCloudBounds, ColormapName, ColorRangeConfig } from '../core/types';
 import type { PointCloudLayerOptions, PickedPointInfo, PointCloudStyleOverride } from './types';
-import { ColorSchemeProcessor } from '../colorizers/ColorScheme';
+import {
+  type ColorResult,
+  ColorSchemeProcessor,
+  getAttributeValues,
+  getSchemeFilterValues,
+} from '../colorizers/ColorScheme';
 import { computePercentileBounds } from '../utils/helpers';
 
 // Web Mercator ground resolution at zoom 0 (meters/pixel at the equator) for a 512px tile.
@@ -40,6 +45,8 @@ interface ManagedPointCloud {
   opacityOverride: number | null;
   /** Number of deck.gl chunk layers currently created for this point cloud */
   chunkCount: number;
+  /** Full range of the gradient-colored values, if the current scheme yielded one */
+  dataBounds?: { min: number; max: number };
   /** Per-cloud style overrides (null means use the manager-wide options) */
   styleOverride: PointCloudStyleOverride | null;
 }
@@ -95,6 +102,7 @@ export class PointCloudManager {
       colormap: options.colormap ?? 'viridis',
       colorRange: options.colorRange,
       elevationRange: options.elevationRange ?? null,
+      filterRange: options.filterRange ?? null,
       pickable: options.pickable ?? false,
       zOffset: options.zOffset ?? 0,
       classificationStyles: options.classificationStyles,
@@ -120,8 +128,8 @@ export class PointCloudManager {
   private _computeColors(
     id: string,
     data: PointCloudData,
-    override: PointCloudStyleOverride | null,
-  ): Uint8Array {
+    override: PointCloudStyleOverride | null
+  ): ColorResult {
     const group = this._groups.get(this._groupOf.get(id) ?? '');
     // An intensity range means nothing to a member colored by elevation for
     // want of intensities.
@@ -157,7 +165,7 @@ export class PointCloudManager {
     } else {
       this._globalColorBounds.delete(id);
     }
-    return result.colors;
+    return result;
   }
 
   /**
@@ -178,17 +186,20 @@ export class PointCloudManager {
    */
   addPointCloud(id: string, data: PointCloudData, style?: PointCloudStyleOverride): void {
     const styleOverride = normalizeStyleOverride(style);
+    const result = this._computeColors(id, data, styleOverride);
+
     // Use the coordinate origin from the data - positions are already stored as offsets
     const coordinateOrigin = data.coordinateOrigin;
 
     this._pointClouds.set(id, {
       id,
       data,
-      colors: this._computeColors(id, data, styleOverride),
+      colors: result.colors,
       coordinateOrigin,
       visible: true,
       opacityOverride: null,
       chunkCount: 0,
+      dataBounds: result.dataBounds,
       styleOverride,
     });
     this._createLayer(id);
@@ -223,14 +234,16 @@ export class PointCloudManager {
 
     if (existing) {
       // Recalculate colors for new data
+      const result = this._computeColors(id, data, existing.styleOverride);
       this._pointClouds.set(id, {
         id,
         data,
-        colors: this._computeColors(id, data, existing.styleOverride),
+        colors: result.colors,
         coordinateOrigin: data.coordinateOrigin,
         visible: existing.visible,
         opacityOverride: existing.opacityOverride,
         chunkCount: existing.chunkCount,
+        dataBounds: result.dataBounds,
         styleOverride: existing.styleOverride,
       });
 
@@ -397,11 +410,13 @@ export class PointCloudManager {
   private _recolor(id: string): void {
     const pc = this._pointClouds.get(id);
     if (!pc) return;
-    const colors =
-      pc.data.pointCount > 0
-        ? this._computeColors(id, pc.data, pc.styleOverride)
-        : new Uint8Array(0);
-    this._pointClouds.set(id, { ...pc, colors });
+    const result =
+      pc.data.pointCount > 0 ? this._computeColors(id, pc.data, pc.styleOverride) : undefined;
+    this._pointClouds.set(id, {
+      ...pc,
+      colors: result?.colors ?? new Uint8Array(0),
+      dataBounds: result?.dataBounds,
+    });
   }
 
   /**
@@ -418,19 +433,32 @@ export class PointCloudManager {
       return { min: absolute.absoluteMin, max: absolute.absoluteMax };
     }
 
+    const full = !range && !this._options.usePercentile;
+    const attribute = typeof scheme === 'string' ? undefined : scheme.attribute;
+    if (full && typeof scheme !== 'string' && scheme.domain) {
+      return { min: scheme.domain[0], max: scheme.domain[1] };
+    }
+
     const clouds = [...group.members]
       .map((id) => this._pointClouds.get(id)?.data)
       .filter((data): data is PointCloudData => !!data && data.pointCount > 0);
     // Members without intensities have a zero-filled array; as the colorizer
     // does, go by elevation when there are none to sample.
     const byIntensity = scheme === 'intensity' && this._groupHasIntensity(group);
+    // Members without the colored attribute are drawn in a neutral color, so
+    // they add nothing to the range.
+    const sampled = clouds.filter((data) =>
+      attribute
+        ? getAttributeValues(data, attribute) !== undefined
+        : !byIntensity || data.hasIntensity
+    );
     // A streamed cloud's buffers also hold zeroed space for nodes still being
     // downloaded; only the loaded runs are real points.
-    const runs = clouds.filter((data) => !byIntensity || data.hasIntensity).flatMap((data) =>
+    const runs = sampled.flatMap((data) =>
       (data.nodeRanges ?? [{ start: 0, count: data.pointCount }]).map((range) => ({
         data,
         ...range,
-      })),
+      }))
     );
     const total = runs.reduce((sum, run) => sum + run.count, 0);
     if (total === 0) return null;
@@ -438,11 +466,17 @@ export class PointCloudManager {
     const stride = Math.ceil(total / GROUP_SAMPLE_SIZE);
     const sample: number[] = [];
     for (const { data, start, count } of runs) {
-      const intensities = byIntensity ? data.intensities : undefined;
+      const source = attribute
+        ? getAttributeValues(data, attribute)
+        : byIntensity
+          ? data.intensities
+          : undefined;
       for (let i = start; i < start + count; i += stride) {
-        sample.push(intensities ? intensities[i] : data.positions[i * 3 + 2]);
+        const value = source ? source[i] : data.positions[i * 3 + 2];
+        if (!Number.isNaN(value)) sample.push(value);
       }
     }
+    if (sample.length === 0) return null;
 
     const values = Float32Array.from(sample);
     if (absolute) {
@@ -451,7 +485,6 @@ export class PointCloudManager {
       return { min: absolute.absoluteMin ?? data.min, max: absolute.absoluteMax ?? data.max };
     }
 
-    const full = !range && !this._options.usePercentile;
     return computePercentileBounds(
       values,
       full ? 0 : range?.percentileLow ?? 2,
@@ -496,9 +529,13 @@ export class PointCloudManager {
       hiddenClassificationsChanged ||
       classificationStylesChanged
     ) {
+      // Drop bounds from the previous settings, which may yield none (e.g. no
+      // point cloud has the color-by attribute)
+      this._lastComputedBounds = undefined;
       for (const group of this._groups.values()) group.bounds = this._computeGroupBounds(group);
       for (const [id, pc] of this._pointClouds) {
-        this._pointClouds.set(id, { ...pc, colors: this._computeColors(id, pc.data, pc.styleOverride) });
+        const result = this._computeColors(id, pc.data, pc.styleOverride);
+        this._pointClouds.set(id, { ...pc, colors: result.colors, dataBounds: result.dataBounds });
       }
     }
 
@@ -575,6 +612,16 @@ export class PointCloudManager {
    */
   setElevationRange(range: [number, number] | null): void {
     this.updateStyle({ elevationRange: range });
+  }
+
+  /**
+   * Sets the range filter, excluding points whose value for the current
+   * color scheme falls outside [min, max].
+   *
+   * @param range - [min, max] or null to disable
+   */
+  setFilterRange(range: [number, number] | null): void {
+    this.updateStyle({ filterRange: range });
   }
 
   /**
@@ -699,10 +746,12 @@ export class PointCloudManager {
     if (!pc) return;
     const styleOverride = normalizeStyleOverride(style);
     const colorsChanged = !sameColorOverrides(pc.styleOverride, styleOverride);
+    const result = colorsChanged ? this._computeColors(id, pc.data, styleOverride) : undefined;
     this._pointClouds.set(id, {
       ...pc,
       styleOverride,
-      colors: colorsChanged ? this._computeColors(id, pc.data, styleOverride) : pc.colors,
+      colors: result ? result.colors : pc.colors,
+      dataBounds: result ? result.dataBounds : pc.dataBounds,
     });
     if (colorsChanged && !this._globalColorBounds.has(id)) this._reselectBounds();
     this._createLayer(id);
@@ -773,6 +822,28 @@ export class PointCloudManager {
    */
   getLastComputedBounds(): { min: number; max: number } | undefined {
     return this._lastComputedBounds;
+  }
+
+  /**
+   * Gets the full range of the gradient-colored values across the point clouds
+   * on the manager-wide color scheme. Used as the slider range for absolute
+   * color range controls.
+   *
+   * @returns The combined range, or undefined if no point cloud yielded one
+   */
+  getDataBounds(): { min: number; max: number } | undefined {
+    let bounds: { min: number; max: number } | undefined;
+    for (const pc of this._pointClouds.values()) {
+      if (pc.dataBounds && pc.styleOverride?.colorScheme === undefined) {
+        bounds = bounds
+          ? {
+              min: Math.min(bounds.min, pc.dataBounds.min),
+              max: Math.max(bounds.max, pc.dataBounds.max),
+            }
+          : pc.dataBounds;
+      }
+    }
+    return bounds;
   }
 
   /**
@@ -852,7 +923,7 @@ export class PointCloudManager {
    * Creates a deck.gl layer for a point cloud.
    * Chunks large point clouds into multiple layers to avoid WebGL buffer limits.
    * Uses coordinateOrigin + LNGLAT_OFFSETS to maintain Float32 precision.
-   * Applies elevation filter if set.
+   * Applies the elevation filter and color scheme range filter if set.
    */
   private _createLayer(id: string): void {
     const pc = this._pointClouds.get(id);
@@ -860,6 +931,7 @@ export class PointCloudManager {
 
     const { data, colors, coordinateOrigin, visible, opacityOverride, styleOverride } = pc;
     const elevationRange = this._options.elevationRange;
+    const filterRange = this._options.filterRange ?? null;
     const zOffset = styleOverride?.zOffset ?? this._options.zOffset ?? 0;
     const pointSize = styleOverride?.pointSize ?? this._options.pointSize;
     const layerOpacity = opacityOverride ?? this._options.opacity;
@@ -875,15 +947,30 @@ export class PointCloudManager {
       return;
     }
 
-    // Build filtered indices list
+    // Build filtered indices list. Schemes without a continuous domain have
+    // no filter values, so the range filter passes every point.
+    // The range is in the manager-wide scheme's units, so per-cloud schemes are ignored.
+    const filterValues = filterRange
+      ? getSchemeFilterValues(data, this._options.colorScheme)
+      : undefined;
     const filteredIndices: number[] = [];
 
     for (let i = 0; i < data.pointCount; i++) {
       const elevation = data.positions[i * 3 + 2];
-      if (elevationRange === null ||
-          (elevation >= elevationRange[0] && elevation <= elevationRange[1])) {
-        filteredIndices.push(i);
+      if (
+        elevationRange !== null &&
+        (elevation < elevationRange[0] || elevation > elevationRange[1])
+      ) {
+        continue;
       }
+      if (
+        filterRange !== null &&
+        filterValues &&
+        (filterValues[i] < filterRange[0] || filterValues[i] > filterRange[1])
+      ) {
+        continue;
+      }
+      filteredIndices.push(i);
     }
 
     // If no points pass the filter, don't create any layers
@@ -976,6 +1063,7 @@ export class PointCloudManager {
 
       // Create a unique data fingerprint to force deck.gl to update
       const elevationKey = elevationRange ? `${elevationRange[0]}-${elevationRange[1]}` : 'none';
+      const filterKey = filterRange ? `${filterRange[0]}-${filterRange[1]}` : 'none';
       const zOffsetKey = zOffset;
 
       const layer = new PointCloudLayer({
@@ -999,8 +1087,8 @@ export class PointCloudManager {
         highlightColor: [255, 255, 0, 200],
         // Force update when these values change
         updateTriggers: {
-          getPosition: [elevationKey, zOffsetKey, chunkSize],
-          getColor: [elevationKey, chunkSize, colors],
+          getPosition: [elevationKey, filterKey, zOffsetKey, chunkSize],
+          getColor: [elevationKey, filterKey, chunkSize, colors],
         },
       });
 
