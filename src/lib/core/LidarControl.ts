@@ -2556,7 +2556,8 @@ export class LidarControl implements IControl {
   setTerrain(enabled: boolean): void {
     if (!this._map) return;
 
-    const { terrainSourceId } = this._options;
+    // An empty ID means unset.
+    const terrainSourceId = this._options.terrainSourceId || undefined;
     if (enabled && terrainSourceId && !this._map.getSource(terrainSourceId)) {
       // MapLibre throws for an unknown source, which would escape onAdd() and
       // leave the control half mounted. Leave the map's terrain alone instead.

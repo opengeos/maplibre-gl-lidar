@@ -181,7 +181,14 @@ export class DeckOverlay {
       // MapLibre believes is still bound, so its next draped terrain tiles
       // come out blank and stay cached. Re-applying the terrain rebuilds them.
       const terrain = this._interleaved ? this._map.getTerrain() : null;
-      if (terrain) this._map.setTerrain(terrain);
+      if (terrain) {
+        // setTerrain() moves the center to the ground, even for a map that opted
+        // out of that. MapLibre 4 has neither method and always clamps.
+        const elevation =
+          this._map.getCenterClampedToGround?.() === false ? this._map.getCenterElevation() : null;
+        this._map.setTerrain(terrain);
+        if (elevation !== null) this._map.setCenterElevation(elevation);
+      }
     } catch {
       // Ignore errors if already removed
     }

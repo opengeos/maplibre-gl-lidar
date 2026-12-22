@@ -76,9 +76,9 @@ describe('terrainSourceId', () => {
     expect(setTerrain).toHaveBeenCalledWith({ source: 'my-dem', exaggeration: 1 });
   });
 
-  it('adds the default source when unset', () => {
+  it.each([undefined, ''])('adds the default source when set to %j', (terrainSourceId) => {
     const { map, setTerrain } = mapStub();
-    map.addControl(control({ terrainEnabled: true }));
+    map.addControl(control({ terrainEnabled: true, terrainSourceId }));
     expect(setTerrain).toHaveBeenCalledWith({ source: 'terrain-dem', exaggeration: 1 });
   });
 
@@ -101,6 +101,22 @@ describe('removing the control', () => {
       setTerrain.mockClear();
       new DeckOverlay(map, interleaved).destroy();
       expect(setTerrain).toHaveBeenCalledTimes(interleaved ? 1 : 0);
+      if (interleaved) expect(setTerrain).toHaveBeenCalledWith({ source: 'dem' });
+    }
+  });
+
+  it('keeps a center elevation the map set itself', () => {
+    for (const clamped of [true, false]) {
+      const { map } = mapStub(['dem']);
+      const setCenterElevation = vi.fn();
+      Object.assign(map, {
+        getCenterClampedToGround: () => clamped,
+        getCenterElevation: () => 500,
+        setCenterElevation,
+      });
+      map.setTerrain({ source: 'dem' });
+      new DeckOverlay(map, true).destroy();
+      expect(setCenterElevation.mock.calls).toEqual(clamped ? [] : [[500]]);
     }
   });
 
