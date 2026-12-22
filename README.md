@@ -280,6 +280,9 @@ interface LidarControlOptions {
   streamingPointBudget?: number; // Max points for streaming (default: 5000000)
   streamingMaxConcurrentRequests?: number; // Concurrent node requests (default: 4)
   streamingViewportDebounceMs?: number; // Viewport change debounce (default: 150)
+
+  // Rendering
+  interleaved?: boolean; // Draw into MapLibre's WebGL context instead of a separate canvas (default: false)
 }
 ```
 
