@@ -15,8 +15,10 @@ export class DeckOverlay {
   private _layers: Map<string, Layer>;
   /** Layers drawn after every other one (see {@link addLayer}). */
   private _overlayIds: Set<string> = new Set();
-  /** Interleaved mode: The placeholder element MapLibreOverlay hands MapLibre as its control. */
-  /** Overlaid mode: The deck.gl canvas wrapper, re-parented out of the control container. */
+  /**
+   * Interleaved mode: the placeholder element MapLibreOverlay hands MapLibre as its control.
+   * Overlaid mode: the deck.gl canvas wrapper, re-parented out of the control container.
+   */
   private _container: HTMLDivElement | null = null;
   private readonly _interleaved: boolean;
 
@@ -175,6 +177,18 @@ export class DeckOverlay {
     const canvas = this._interleaved ? null : this._overlay.getCanvas();
     try {
       this._map.removeControl(this._overlay);
+      // Tearing down a deck that shares MapLibre's context disturbs GL state
+      // MapLibre believes is still bound, so its next draped terrain tiles
+      // come out blank and stay cached. Re-applying the terrain rebuilds them.
+      const terrain = this._interleaved ? this._map.getTerrain() : null;
+      if (terrain) {
+        // setTerrain() moves the center to the ground, even for a map that opted
+        // out of that. MapLibre 4 has neither method and always clamps.
+        const elevation =
+          this._map.getCenterClampedToGround?.() === false ? this._map.getCenterElevation() : null;
+        this._map.setTerrain(terrain);
+        if (elevation !== null) this._map.setCenterElevation(elevation);
+      }
     } catch {
       // Ignore errors if already removed
     }

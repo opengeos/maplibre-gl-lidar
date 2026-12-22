@@ -171,10 +171,26 @@ export interface LidarControlOptions {
   className?: string;
 
   /**
-   * Point size in pixels
+   * Point size in pixels. When `pointSizeReferenceZoom` is set, this is the
+   * size at that zoom level instead.
    * @default 2
    */
   pointSize?: number;
+
+  /**
+   * When set, points keep a constant real-world size instead of a constant
+   * screen size: `pointSize` is the pixel size at this zoom level, doubling
+   * with each zoom level above it and halving with each level below.
+   * @default undefined (constant pixel size)
+   */
+  pointSizeReferenceZoom?: number;
+
+  /**
+   * Minimum real-world point size in meters. Only applies when
+   * `pointSizeReferenceZoom` is set.
+   * @default 0
+   */
+  minPointSizeMeters?: number;
 
   /**
    * Point cloud opacity (0-1)
@@ -262,6 +278,9 @@ export interface LidarControlOptions {
    * Whether to automatically calculate and apply Z offset based on the 2nd percentile
    * of elevation values. This brings point clouds down to ground level by offsetting
    * the minimum elevation to near zero.
+   *
+   * Set this to false when combining `interleaved` with 3D terrain: the offset
+   * moves the points to elevation 0, where the terrain hides them.
    * @default true
    */
   autoZOffset?: boolean;
@@ -295,6 +314,13 @@ export interface LidarControlOptions {
    * @default 1.0
    */
   terrainExaggeration?: number;
+
+  /**
+   * ID of an existing raster-dem source on the map to use for terrain.
+   * If not set, AWS Terrain Tiles are added and used. The source must be on the
+   * map before terrain is enabled; otherwise terrain stays off with a warning.
+   */
+  terrainSourceId?: string;
 
   /**
    * Point budget for streaming mode (maximum points in memory)
@@ -334,9 +360,11 @@ export interface LidarControlOptions {
    */
   closeOnOutsideClick?: boolean;
 
-
   /**
-   * Whether the deck.gl overlay should be drawn in interleaved or overlaid mode
+   * Whether to draw point clouds into MapLibre's WebGL context, so they
+   * depth-sort with terrain and 3D map layers, instead of on a canvas above
+   * the map. With 3D terrain, also set `autoZOffset: false` so the points keep
+   * their real elevations; otherwise the terrain hides them.
    * @default false
    */
   interleaved?: boolean;
