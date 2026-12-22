@@ -198,6 +198,9 @@ export class LidarControl implements IControl {
   // Track whether the user has explicitly set zOffset (to skip autoZOffset)
   private _manualZOffset = false;
 
+  /** Last gradient color scheme, whose values the color range and range filter apply to */
+  private _lastGradientScheme?: ColorScheme;
+
   // Metadata and cross-section components
   private _metadataPanel?: MetadataPanel;
   private _fullMetadata: Map<string, PointCloudFullMetadata> = new Map();
@@ -2371,7 +2374,7 @@ export class LidarControl implements IControl {
    * Sets the color scheme.
    * Automatically switches colormap when changing to or from intensity, and resets
    * the color range and range filter when changing between gradient domains
-   * (elevation, intensity, or a custom attribute).
+   * (elevation, intensity, or a custom attribute), even by way of a scheme without one.
    *
    * @param scheme - Color scheme to apply
    */
@@ -2380,11 +2383,15 @@ export class LidarControl implements IControl {
     this._state.colorScheme = scheme;
     this._pointCloudManager?.setColorScheme(scheme);
 
-    // Auto-switch colormap and reset color range and range filter when changing between domains
+    // Auto-switch colormap and reset color range and range filter when changing between domains.
+    // Schemes without a domain (classification, rgb) in between don't count as a change.
+    if (isGradientColorScheme(previousScheme)) {
+      this._lastGradientScheme = previousScheme;
+    }
     const domainChanged =
       isGradientColorScheme(scheme) &&
-      isGradientColorScheme(previousScheme) &&
-      colorSchemeToDomainKey(scheme) !== colorSchemeToDomainKey(previousScheme);
+      this._lastGradientScheme !== undefined &&
+      colorSchemeToDomainKey(scheme) !== colorSchemeToDomainKey(this._lastGradientScheme);
     if (domainChanged) {
       // Reset color range to default percentile mode
       this._state.colorRange = {

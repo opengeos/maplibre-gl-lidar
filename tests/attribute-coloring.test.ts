@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ColorSchemeProcessor } from '../src/lib/colorizers/ColorScheme';
+import { LidarControl } from '../src/lib/core/LidarControl';
 import { PointCloudManager } from '../src/lib/layers/PointCloudManager';
 import type { DeckOverlay } from '../src/lib/core/DeckOverlay';
 import type { ColorSchemeConfig } from '../src/lib/core/types';
@@ -99,5 +100,49 @@ describe('range filter', () => {
 
     manager.setFilterRange(null);
     expect(layer('a')!.props.data.length).toBe(5);
+  });
+});
+
+describe('range resets when the color scheme changes', () => {
+  it('keeps the range filter when returning to the same scheme', () => {
+    const control = new LidarControl({ colorScheme: 'intensity' });
+    control.setFilterRange(0.5, 1);
+
+    control.setColorScheme('classification');
+    control.setColorScheme('intensity');
+
+    expect(control.getState().filterRange).toEqual([0.5, 1]);
+  });
+
+  it('clears the range filter when switching directly to another attribute', () => {
+    const control = new LidarControl({ colorScheme: 'intensity' });
+    control.setFilterRange(0.5, 1);
+
+    control.setColorScheme(amplitude);
+
+    expect(control.getState().filterRange).toBeNull();
+  });
+
+  it.each(['classification', 'rgb'] as const)(
+    'clears the range filter when switching to another attribute by way of %s',
+    (between) => {
+      const control = new LidarControl({ colorScheme: 'intensity' });
+      control.setFilterRange(0.5, 1);
+
+      control.setColorScheme(between);
+      control.setColorScheme(amplitude);
+
+      expect(control.getState().filterRange).toBeNull();
+    }
+  );
+
+  it('resets the color range when switching to another attribute by way of classification', () => {
+    const control = new LidarControl({ colorScheme: 'intensity' });
+    control.setColorRange({ mode: 'absolute', absoluteMin: 0.2, absoluteMax: 0.4 });
+
+    control.setColorScheme('classification');
+    control.setColorScheme(amplitude);
+
+    expect(control.getState().colorRange.mode).toBe('percentile');
   });
 });
