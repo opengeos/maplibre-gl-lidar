@@ -278,6 +278,9 @@ export interface LidarControlOptions {
    * Whether to automatically calculate and apply Z offset based on the 2nd percentile
    * of elevation values. This brings point clouds down to ground level by offsetting
    * the minimum elevation to near zero.
+   *
+   * Set this to false when combining `interleaved` with 3D terrain: the offset
+   * moves the points to elevation 0, where the terrain hides them.
    * @default true
    */
   autoZOffset?: boolean;
@@ -314,7 +317,8 @@ export interface LidarControlOptions {
 
   /**
    * ID of an existing raster-dem source on the map to use for terrain.
-   * If not set, AWS Terrain Tiles are added and used.
+   * If not set, AWS Terrain Tiles are added and used. The source must be on the
+   * map before terrain is enabled; otherwise terrain stays off with a warning.
    */
   terrainSourceId?: string;
 
@@ -356,9 +360,11 @@ export interface LidarControlOptions {
    */
   closeOnOutsideClick?: boolean;
 
-
   /**
-   * Whether the deck.gl overlay should be drawn in interleaved or overlaid mode
+   * Whether to draw point clouds into MapLibre's WebGL context, so they
+   * depth-sort with terrain and 3D map layers, instead of on a canvas above
+   * the map. With 3D terrain, also set `autoZOffset: false` so the points keep
+   * their real elevations; otherwise the terrain hides them.
    * @default false
    */
   interleaved?: boolean;

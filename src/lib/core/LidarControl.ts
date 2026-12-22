@@ -322,6 +322,14 @@ export class LidarControl implements IControl {
     // Stop streaming if active
     this.stopStreaming();
 
+    // The cross-section tool holds this map and overlay; drop it so a re-added
+    // control builds a new one. The panel goes too, so its state matches.
+    this._crossSectionTool?.destroy();
+    this._crossSectionTool = undefined;
+    this._crossSectionPanel?.destroy();
+    this._crossSectionPanel = undefined;
+    this._currentProfile = null;
+
     // Clean up deck.gl overlay
     this._deckOverlay?.destroy();
 
@@ -2548,13 +2556,24 @@ export class LidarControl implements IControl {
   setTerrain(enabled: boolean): void {
     if (!this._map) return;
 
+    const { terrainSourceId } = this._options;
+    if (enabled && terrainSourceId && !this._map.getSource(terrainSourceId)) {
+      // MapLibre throws for an unknown source, which would escape onAdd() and
+      // leave the control half mounted. Leave the map's terrain alone instead.
+      console.warn(`Terrain source "${terrainSourceId}" is not on the map; terrain stays off.`);
+      this._state.terrainEnabled = false;
+      this._panelBuilder?.updateState(this._state);
+      this._emit('statechange');
+      return;
+    }
+
     this._state.terrainEnabled = enabled;
 
     if (enabled) {
-      const sourceId = this._options.terrainSourceId ?? 'terrain-dem';
+      const sourceId = terrainSourceId ?? 'terrain-dem';
 
       // Add terrain source if not present (using AWS Terrain Tiles - free)
-      if (!this._options.terrainSourceId && !this._map.getSource(sourceId)) {
+      if (!terrainSourceId && !this._map.getSource(sourceId)) {
         this._map.addSource('terrain-dem', {
           type: 'raster-dem',
           tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],

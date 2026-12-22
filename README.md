@@ -267,6 +267,7 @@ interface LidarControlOptions {
   elevationRange?: [number, number] | null; // Elevation filter
   zOffsetEnabled?: boolean; // Enable Z offset adjustment (default: false)
   zOffset?: number; // Z offset in meters (default: 0)
+  autoZOffset?: boolean; // Shift clouds down to elevation 0; set false when using interleaved with 3D terrain (default: true)
 
   // Interaction
   pickable?: boolean; // Enable point picking/hover tooltips (default: false)
