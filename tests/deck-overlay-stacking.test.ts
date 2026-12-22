@@ -119,4 +119,14 @@ describe('DeckOverlay canvas stacking', () => {
     expect(loseContext).toHaveBeenCalledTimes(1);
     getContext.mockRestore();
   });
+
+  it("keeps MapLibre's WebGL context on destroy in interleaved mode", () => {
+    const { map } = setupMap();
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext');
+
+    new DeckOverlay(map, true).destroy();
+
+    expect(getContext).not.toHaveBeenCalled();
+    getContext.mockRestore();
+  });
 });

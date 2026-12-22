@@ -285,6 +285,7 @@ interface LidarControlOptions {
 
   // Rendering
   terrainSourceId?: string; // Existing raster-dem source to use for terrain (default: adds AWS Terrain Tiles)
+  interleaved?: boolean; // Draw into MapLibre's WebGL context instead of a separate canvas (default: false)
 }
 ```
 
