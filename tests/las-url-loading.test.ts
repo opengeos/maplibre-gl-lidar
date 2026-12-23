@@ -22,7 +22,7 @@ const VLR_LENGTH = 54 + 192;
 const HEIGHTS = Array.from({ length: 20 }, (_, i) => i * 10);
 
 /** Builds an uncompressed LAS file with one uint16 Extra Bytes attribute, "Height". */
-function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as number | undefined, rgb = undefined as number[] | undefined, waveform = false, trailingBytes = 0 } = {}): ArrayBuffer {
+function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as number | undefined, rgb = undefined as number[] | undefined, waveform = false, trailingBytes = 0, classification = 0 } = {}): ArrayBuffer {
   const dataOffset = HEADER_LENGTH + VLR_LENGTH;
   // Point format 4 (format 1 plus a wave packet), 2 or 0
   const baseLength = waveform ? 28 + 29 : rgb ? 26 : 20;
@@ -58,6 +58,7 @@ function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as numb
     const offset = dataOffset + i * pointLength;
     view.setInt32(offset, x * 100, true);
     view.setInt32(offset + 4, y * 100, true);
+    view.setUint8(offset + 15, classification);
     rgb?.forEach((channel, c) => view.setUint16(offset + 20 + c * 2, channel, true));
     view.setUint16(offset + baseLength, height, true);
   });
@@ -127,7 +128,7 @@ describe('loading a regular LAS file from a URL', () => {
     await expect(new PointCloudLoader().load(LAS_URL)).rejects.toThrow('not in WGS84');
   });
 
-  it.each([0, 1, 3])('reads LAS 1.%i the same as LAS 1.2', async (minorVersion) => {
+  it.each([1, 3])('reads LAS 1.%i the same as LAS 1.2', async (minorVersion) => {
     const file = buildLas({ minorVersion, noData: 30, rgb: [65280, 128, 0] });
     const original = file.slice(0);
     serve(file);
@@ -139,6 +140,19 @@ describe('loading a regular LAS file from a URL', () => {
     expect(fromUrl).toEqual(expected);
     expect(fromBuffer).toEqual(expected);
     expect(file).toEqual(original);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('reads the whole LAS 1.0 classification byte as the class', async () => {
+    const data = await new PointCloudLoader().load(buildLas({ minorVersion: 0, classification: 34 }));
+    const flagged = await new PointCloudLoader().load(buildLas({ minorVersion: 1, classification: 34 }));
+
+    expect(data.classifications[0]).toBe(34);
+    expect(data.extraAttributes).not.toHaveProperty('Synthetic');
+    expect(Array.from(data.extraAttributes!.Height)).toEqual(HEIGHTS);
+    // LAS 1.1 and later: class 2 with the synthetic flag
+    expect(flagged.classifications[0]).toBe(2);
+    expect(flagged.extraAttributes!.Synthetic[0]).toBe(1);
     expect(load).not.toHaveBeenCalled();
   });
 
