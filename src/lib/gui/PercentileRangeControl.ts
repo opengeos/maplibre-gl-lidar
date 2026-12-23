@@ -220,9 +220,9 @@ export class PercentileRangeControl {
    * Sets the actual computed bounds from percentile calculation.
    * These bounds are used when switching from percentile to absolute mode.
    *
-   * @param bounds - The actual computed bounds
+   * @param bounds - The actual computed bounds, or undefined if there are none
    */
-  setComputedBounds(bounds: { min: number; max: number }): void {
+  setComputedBounds(bounds: { min: number; max: number } | undefined): void {
     this._computedBounds = bounds;
   }
 

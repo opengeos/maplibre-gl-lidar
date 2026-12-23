@@ -1518,8 +1518,9 @@ export class LidarControl implements IControl {
         this._eptViewportRequestIds.delete(tileId);
         this._eptLastViewport.delete(tileId);
         // The tiles left may be recolored without loading anything new.
-        if (this._pointCloudManager?.removePointCloud(tileId)) {
-          this._updateComputedColorBounds();
+        const recolored = this._pointCloudManager?.removePointCloud(tileId);
+        const attributeBoundsChanged = this._updateComputedColorBounds();
+        if (recolored || attributeBoundsChanged) {
           this._panelBuilder?.updateState(this._state);
           this._emit('statechange');
         }

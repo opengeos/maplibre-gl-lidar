@@ -227,6 +227,7 @@ export class PointCloudManager {
           chunkCount: existing.chunkCount,
           styleOverride: existing.styleOverride,
         });
+        if (this._globalColorBounds.delete(id)) this._reselectBounds();
         this._createLayer(id);
       }
       return;

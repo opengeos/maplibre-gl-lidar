@@ -256,4 +256,20 @@ describe('PanelBuilder range filter', () => {
 
     expect(onFilterRangeChange).toHaveBeenLastCalledWith([-5, 0.5]);
   });
+
+  it('hides the color range control until the attribute range is known', () => {
+    const state: LidarState = {
+      ...createState(),
+      colorScheme: { type: 'gradient', attribute: 'Amplitude' },
+    };
+    const builder = new PanelBuilder(createCallbacks(), state);
+    const group = builder
+      .build()
+      .querySelector('.percentile-range-control, input[value="absolute"]')!
+      .closest<HTMLElement>('.lidar-control-group')!;
+    expect(group.style.display).toBe('none');
+
+    builder.updateState({ ...state, attributeDataBounds: { min: 1, max: 2 } });
+    expect(group.style.display).toBe('block');
+  });
 });

@@ -108,6 +108,15 @@ describe('loading a regular LAS file from a URL', () => {
     expect(Array.from(data.colors!.slice(0, 4))).toEqual(expected);
   });
 
+  it('takes bounds from the points when the header is wrong', async () => {
+    const file = buildLas();
+    const header = new DataView(file);
+    for (let i = 0; i < 6; i++) header.setFloat64(179 + i * 8, 0, true);
+    serve(file);
+    const data = await new PointCloudLoader().load(LAS_URL);
+    expect(data.bounds).toMatchObject({ minX: 10, maxX: 10, minY: 20, maxY: 20 });
+  });
+
   it('rejects projected coordinates without a CRS', async () => {
     serve(buildLas({ x: 500010, y: 4000020 }));
     vi.mocked(load).mockResolvedValue({

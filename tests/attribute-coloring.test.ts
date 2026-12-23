@@ -130,6 +130,13 @@ describe('attribute range', () => {
     expect(manager.getLastComputedBounds()).toBeUndefined();
   });
 
+  it('is cleared when the only cloud becomes empty', () => {
+    const { manager } = setup({ colorScheme: amplitude });
+    manager.addPointCloud('a', cloud([0, 0], [10, 20]));
+    manager.updatePointCloud('a', cloud([]));
+    expect(manager.getLastComputedBounds()).toBeUndefined();
+  });
+
   it('falls back to the most recently updated cloud', () => {
     const { manager } = setup({ colorScheme: amplitude });
     for (const id of ['a', 'b', 'c']) manager.addPointCloud(id, cloud([0, 0], [10, 20]));

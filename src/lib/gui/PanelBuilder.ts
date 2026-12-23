@@ -225,9 +225,7 @@ export class PanelBuilder {
       const bounds = this._getDataBoundsForCurrentScheme();
       this._colorRangeControl.setDataBounds(bounds);
       // Update computed bounds for mode switching
-      if (state.computedColorBounds) {
-        this._colorRangeControl.setComputedBounds(state.computedColorBounds);
-      }
+      this._colorRangeControl.setComputedBounds(state.computedColorBounds);
     }
 
     // Update percentile checkbox (legacy)
@@ -1047,7 +1045,7 @@ export class PanelBuilder {
     this._colorRangeContainer = container;
 
     // Set initial visibility based on current color scheme
-    container.style.display = isGradientColorScheme(this._state.colorScheme) ? 'block' : 'none';
+    container.style.display = this._showColorRange(this._state.colorScheme) ? 'block' : 'none';
 
     // Get data bounds based on current color scheme
     const dataBounds = this._getDataBoundsForCurrentScheme();
@@ -1068,6 +1066,14 @@ export class PanelBuilder {
 
     container.appendChild(this._colorRangeControl.render());
     return container;
+  }
+
+  /**
+   * Whether to show the color range control: for gradient schemes, except a
+   * custom attribute whose range isn't known, which absolute mode would need.
+   */
+  private _showColorRange(colorScheme: ColorScheme): boolean {
+    return isGradientColorScheme(colorScheme) && this._hasKnownFilterBounds();
   }
 
   /**
@@ -1102,7 +1108,9 @@ export class PanelBuilder {
 
     // Show/hide color range control and update bounds for the new scheme
     if (this._colorRangeContainer) {
-      this._colorRangeContainer.style.display = showColorControls ? 'block' : 'none';
+      this._colorRangeContainer.style.display = this._showColorRange(colorScheme)
+        ? 'block'
+        : 'none';
     }
     if (this._colorRangeControl && showColorControls) {
       // Update data bounds when switching between gradient domains

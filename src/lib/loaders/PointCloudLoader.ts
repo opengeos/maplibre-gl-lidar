@@ -55,6 +55,24 @@ const CORE_DIMENSIONS = new Set([
 ]);
 
 /**
+ * Gets the extent of a LAS view's X, Y and Z values, or undefined if it has no points.
+ */
+function getPointExtent(view: ReturnType<typeof Las.View.create>): { min: number[]; max: number[] } | undefined {
+  if (view.pointCount === 0) return undefined;
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  ['X', 'Y', 'Z'].forEach((name, axis) => {
+    const getter = view.getter(name);
+    for (let i = 0; i < view.pointCount; i++) {
+      const value = getter(i);
+      if (value < min[axis]) min[axis] = value;
+      if (value > max[axis]) max[axis] = value;
+    }
+  });
+  return { min, max };
+}
+
+/**
  * Throws if bounds are not in valid WGS84 range, as when a file in a projected
  * coordinate system has no usable CRS.
  */
@@ -401,30 +419,31 @@ export class PointCloudLoader {
     // Extra Bytes definitions
     const view = Las.View.create(pointData, header, extraBytes);
 
-    // Calculate bounds
+    // Calculate bounds from the points, since some files have wrong header bounds
+    const extent = getPointExtent(view) ?? header;
     let bounds: PointCloudBounds;
     let coordinateOrigin: [number, number, number];
 
     if (needsTransform && transformer) {
-      const [minLng, minLat] = transformer([header.min[0], header.min[1]]);
-      const [maxLng, maxLat] = transformer([header.max[0], header.max[1]]);
+      const [minLng, minLat] = transformer([extent.min[0], extent.min[1]]);
+      const [maxLng, maxLat] = transformer([extent.max[0], extent.max[1]]);
 
       bounds = {
         minX: Math.min(minLng, maxLng),
         minY: Math.min(minLat, maxLat),
-        minZ: header.min[2] * verticalUnitFactor,
+        minZ: extent.min[2] * verticalUnitFactor,
         maxX: Math.max(minLng, maxLng),
         maxY: Math.max(minLat, maxLat),
-        maxZ: header.max[2] * verticalUnitFactor,
+        maxZ: extent.max[2] * verticalUnitFactor,
       };
     } else {
       bounds = {
-        minX: header.min[0],
-        minY: header.min[1],
-        minZ: header.min[2],
-        maxX: header.max[0],
-        maxY: header.max[1],
-        maxZ: header.max[2],
+        minX: extent.min[0],
+        minY: extent.min[1],
+        minZ: extent.min[2],
+        maxX: extent.max[0],
+        maxY: extent.max[1],
+        maxZ: extent.max[2],
       };
     }
     assertWgs84Bounds(bounds);
