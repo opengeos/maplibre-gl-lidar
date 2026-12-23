@@ -2412,7 +2412,7 @@ export class LidarControl implements IControl {
       // Switch to grayscale for intensity
       this._state.colormap = 'gray';
       this._pointCloudManager?.setColormap('gray');
-    } else if (previousScheme === 'intensity' && isGradientColorScheme(scheme)) {
+    } else if (scheme !== 'intensity' && previousScheme === 'intensity' && isGradientColorScheme(scheme)) {
       // Switch back to viridis when leaving intensity for another gradient
       this._state.colormap = 'viridis';
       this._pointCloudManager?.setColormap('viridis');

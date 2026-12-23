@@ -253,16 +253,21 @@ export class PointCloudLoader {
           `(2) Use a CORS proxy, or (3) Host the file on a CORS-enabled server.`
         );
       }
-      // Check if this is an error that requires fallback to loaders.gl:
-      // - "Invalid version" - LAS version not supported by copc.js (only 1.2 and 1.4)
-      // - "COPC info VLR is required" - Regular LAS file, not COPC format
+
       if (error instanceof Error && (
-        error.message.includes('Invalid version') ||
-        error.message.includes('COPC info VLR is required')
+          error.message.includes('Invalid version') ||
+          error.message.includes('COPC info VLR is required')
       )) {
-        console.warn('copc.js cannot load this file, falling back to loaders.gl:', error.message);
-        this._reportProgress(10, 'Using alternative decoder...');
-        return await this._loadUrlWithLoadersGL(url);
+        this._reportProgress(15, 'Downloading file...');
+        await this._yieldToUI();
+
+        // Fetch the file
+        const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error(`Failed to fetch: ${response.status} ${response.statusText}`);
+        }
+        const buffer = await response.arrayBuffer();
+        return await this._loadNonCopcFromBuffer(error, buffer, lazPerf);
       }
       throw error;
     }
@@ -305,30 +310,7 @@ export class PointCloudLoader {
 
       return await this._processCopcData(getter, copc, hierarchy, lazPerf);
     } catch (error) {
-      // Check if this is an error that requires fallback:
-      // - "Invalid version" - LAS version not supported by copc.js (only 1.2 and 1.4)
-      // - "COPC info VLR is required" - Regular LAS file, not COPC format
-      if (error instanceof Error) {
-        if (error.message.includes('COPC info VLR is required')) {
-          // Regular LAS 1.2/1.4 file - try loading with Las module from copc.js
-          console.warn('Not a COPC file, trying to load as regular LAS:', error.message);
-          this._reportProgress(15, 'Loading as regular LAS file...');
-          try {
-            return await this._loadRegularLasFromBuffer(buffer, lazPerf);
-          } catch (lasError) {
-            // If Las module also fails, try loaders.gl
-            console.warn('Las module failed, falling back to loaders.gl:', lasError);
-            return await this._loadWithLoadersGL(buffer);
-          }
-        }
-        if (error.message.includes('Invalid version')) {
-          // LAS 1.0/1.1/1.3 - use loaders.gl
-          console.warn('copc.js does not support this LAS version, falling back to loaders.gl:', error.message);
-          this._reportProgress(15, 'Using alternative decoder...');
-          return await this._loadWithLoadersGL(buffer);
-        }
-      }
-      throw error;
+      return await this._loadNonCopcFromBuffer(error, buffer, lazPerf);
     }
   }
 
@@ -753,20 +735,34 @@ export class PointCloudLoader {
   }
 
   /**
-   * Loads a point cloud from URL using loaders.gl (fallback for unsupported LAS versions).
+   * Loads a file that copc.js could not open as COPC, choosing a reader from
+   * the error it gave. Rethrows errors that no other reader can handle.
    */
-  private async _loadUrlWithLoadersGL(url: string): Promise<PointCloudData> {
-    this._reportProgress(15, 'Downloading file...');
-    await this._yieldToUI();
-
-    // Fetch the file
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`Failed to fetch: ${response.status} ${response.statusText}`);
+  private async _loadNonCopcFromBuffer(error: unknown, buffer: ArrayBuffer, lazPerf: LazPerf): Promise<PointCloudData> {
+    // Check if this is an error that requires fallback:
+    // - "Invalid version" - LAS version not supported by copc.js (only 1.2 and 1.4)
+    // - "COPC info VLR is required" - Regular LAS file, not COPC format
+    if (error instanceof Error) {
+      if (error.message.includes('COPC info VLR is required')) {
+        // Regular LAS 1.2/1.4 file - try loading with Las module from copc.js
+        console.warn('Not a COPC file, trying to load as regular LAS:', error.message);
+        this._reportProgress(15, 'Loading as regular LAS file...');
+        try {
+          return await this._loadRegularLasFromBuffer(buffer, lazPerf);
+        } catch (lasError) {
+          // If Las module also fails, try loaders.gl
+          console.warn('Las module failed, falling back to loaders.gl:', lasError);
+          return await this._loadWithLoadersGL(buffer);
+        }
+      }
+      if (error.message.includes('Invalid version')) {
+        // LAS 1.0/1.1/1.3 - use loaders.gl
+        console.warn('copc.js does not support this LAS version, falling back to loaders.gl:', error.message);
+        this._reportProgress(15, 'Using alternative decoder...');
+        return await this._loadWithLoadersGL(buffer);
+      }
     }
-    const buffer = await response.arrayBuffer();
-
-    return await this._loadWithLoadersGL(buffer);
+    throw error;
   }
 
   /**
