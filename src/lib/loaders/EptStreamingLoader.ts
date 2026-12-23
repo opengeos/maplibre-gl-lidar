@@ -19,6 +19,7 @@ import type {
 import type { PointCloudData, ExtraPointAttributes, AttributeArray, PointNodeRange } from './types';
 import type { PointCloudBounds } from '../core/types';
 import { getExtraArrayType } from './extra-attributes';
+import { isGeographicWkt } from '../utils/helpers';
 
 /**
  * Configuration for attribute storage types
@@ -389,15 +390,16 @@ export class EptStreamingLoader {
 
     // Convert spacing to meters. When the source CRS is geographic (lng/lat
     // in degrees), info.spacing is in degrees and must be converted before it
-    // can be compared to screen ground resolution in meters. We detect a
-    // geographic source as one where no projection transformation was set up
-    // and the header bounds fall within valid lng/lat ranges.
-    const isGeographic =
-      !this._needsTransform &&
-      Math.abs(minX) <= 180 &&
-      Math.abs(maxX) <= 180 &&
-      Math.abs(minY) <= 90 &&
-      Math.abs(maxY) <= 90;
+    // can be compared to screen ground resolution in meters. Without a WKT, a
+    // source is taken as geographic when the header bounds fall within valid
+    // lng/lat ranges.
+    const wkt = this._metadata.srs?.wkt;
+    const isGeographic = wkt
+      ? isGeographicWkt(wkt)
+      : Math.abs(minX) <= 180 &&
+        Math.abs(maxX) <= 180 &&
+        Math.abs(minY) <= 90 &&
+        Math.abs(maxY) <= 90;
     if (isGeographic) {
       const centerLat = (this._bounds.minY + this._bounds.maxY) / 2;
       const metersPerDegreeLng = 111320 * Math.cos((centerLat * Math.PI) / 180);
@@ -880,9 +882,6 @@ export class EptStreamingLoader {
     const loadedNodes = Array.from(this._nodeCache.values()).filter(
       (node) => node.state === 'loaded' && node.bufferStartIndex !== undefined
     );
-    if (loadedNodes.length === 0) {
-      return true;
-    }
 
     const keepNodes = loadedNodes
       .filter((node) => this._boundsIntersectsViewport(node.boundsWgs84, viewport))
@@ -912,7 +911,6 @@ export class EptStreamingLoader {
       node.bufferStartIndex = undefined;
       node.error = undefined;
       node.retryCount = undefined;
-      node.lastFailedAt = undefined;
       node.priority = undefined;
       evictedCount++;
     }
@@ -1047,6 +1045,8 @@ export class EptStreamingLoader {
       // (_reclaimFailedReservations).
       if (node.bufferStartIndex !== undefined && node.bufferStartIndex + reservedPoints === this._totalLoadedPoints) {
         this._totalLoadedPoints -= reservedPoints;
+        // An earlier update may have included the released range.
+        this._scheduleLayerUpdate();
       } else {
         this._hasReservationGaps = true;
       }
@@ -1083,6 +1083,7 @@ export class EptStreamingLoader {
       this._activeRequests--;
       if (!this._destroyed) {
         this._reclaimFailedReservations();
+        if (node.state !== 'loaded') this._emit('progress', this._getProgressEvent());
         this.loadQueuedNodes();
       }
     }
@@ -1615,15 +1616,18 @@ export class EptStreamingLoader {
 
   /**
    * Removes queued nodes that are outside the current viewport, aborts downloads of any
-   * in-flight ones, and re-sorts priorities.
+   * in-flight ones unless paused, and re-sorts priorities.
    *
    * @param viewport - Current viewport information
    */
   pruneQueueForViewport(viewport: ViewportInfo): void {
     // Downloads the viewport has left would otherwise hold connections the nodes now in view need.
-    for (const [node, controller] of this._nodeFetchControllers) {
-      if (!this._boundsIntersectsViewport(node.boundsWgs84, viewport)) {
-        controller.abort();
+    // Pausing lets requests in flight complete.
+    if (!this._paused) {
+      for (const [node, controller] of this._nodeFetchControllers) {
+        if (!this._boundsIntersectsViewport(node.boundsWgs84, viewport)) {
+          controller.abort();
+        }
       }
     }
 
