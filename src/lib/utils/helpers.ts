@@ -171,12 +171,18 @@ export function computePercentile(
   // representation), skipping NaN
   const count = Math.min(arr.length, maxSamples);
   const step = arr.length / count;
-  const values: number[] = [];
+  let values: number[] = [];
   for (let i = 0; i < count; i++) {
     const value = arr[Math.floor(i * step)];
     if (!Number.isNaN(value)) {
       values.push(value);
     }
+  }
+  if (values.length === 0 && arr.length > count) {
+    // The sample may have hit only no-data; look at every value before giving up
+    const valid = Array.from(arr).filter((value) => !Number.isNaN(value));
+    const stride = Math.ceil(valid.length / maxSamples);
+    values = valid.filter((_, i) => i % stride === 0);
   }
   if (values.length === 0) return 0;
 

@@ -5,6 +5,7 @@ interface DimensionType {
   type?: 'signed' | 'unsigned' | 'float' | 'boolean';
   /** Size in bytes */
   size: number;
+  scale?: number;
   offset?: number;
 }
 
@@ -19,7 +20,8 @@ export function getExtraArrayType(dimension?: DimensionType): 'float32' | 'float
   if (!dimension) return 'float32';
   // float32 holds integers exactly up to 24 bits
   const exactSize = dimension.type === 'float' ? 4 : 2;
-  return dimension.size > exactSize || dimension.offset ? 'float64' : 'float32';
+  const scaled = (dimension.scale ?? 1) !== 1 || !!dimension.offset;
+  return dimension.size > exactSize || scaled ? 'float64' : 'float32';
 }
 
 /**
@@ -35,7 +37,12 @@ export function getExtraBytesArrayType(
 ): 'float32' | 'float64' {
   const eb = extraBytes.find((v) => v.name === name);
   return getExtraArrayType(
-    eb && { type: eb.type as DimensionType['type'], size: eb.length, offset: eb.offset }
+    eb && {
+      type: eb.type as DimensionType['type'],
+      size: eb.length,
+      scale: eb.scale,
+      offset: eb.offset,
+    }
   );
 }
 

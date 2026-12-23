@@ -148,11 +148,16 @@ describe('share URL helpers', () => {
     expect(parseLidarSharePayloadFromUrl(url.toString())).toBeNull();
   });
 
+  it('leaves out a range filter suspended by a scheme without one', () => {
+    const state = createState({ colorScheme: 'classification', filterRange: [0.5, 1] });
+    expect(createLidarSharePayload(state).visualization.filterRange).toBeNull();
+  });
+
   it('keeps range filter end points exact', () => {
     const filterRange: [number, number] = [1.23456789e-10, 0.1234567891234];
     const url = createLidarShareUrl(
       'https://example.com/',
-      createLidarSharePayload(createState({ filterRange }))
+      createLidarSharePayload(createState({ colorScheme: 'intensity', filterRange }))
     );
 
     expect(parseLidarSharePayloadFromUrl(url)!.visualization.filterRange).toEqual(filterRange);

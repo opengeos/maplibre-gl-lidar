@@ -463,6 +463,14 @@ export class PointCloudLoader {
     const greenGetter = hasColor ? view.getter('Green') : null;
     const blueGetter = hasColor ? view.getter('Blue') : null;
 
+    // LAS colors are 16-bit, but some files store 8-bit values
+    let colorShift = 0;
+    if (redGetter && greenGetter && blueGetter) {
+      for (let i = 0; i < totalPoints && colorShift === 0; i++) {
+        if (redGetter(i) > 255 || greenGetter(i) > 255 || blueGetter(i) > 255) colorShift = 8;
+      }
+    }
+
     // Extra attributes
     const extraAttributes: ExtraPointAttributes = {};
     const extraGetters: Map<string, (index: number) => number> = new Map();
@@ -500,9 +508,9 @@ export class PointCloudLoader {
       classifications[i] = classGetter(i);
 
       if (hasColor && colors && redGetter && greenGetter && blueGetter) {
-        colors[i * 4] = redGetter(i) >> 8;
-        colors[i * 4 + 1] = greenGetter(i) >> 8;
-        colors[i * 4 + 2] = blueGetter(i) >> 8;
+        colors[i * 4] = redGetter(i) >> colorShift;
+        colors[i * 4 + 1] = greenGetter(i) >> colorShift;
+        colors[i * 4 + 2] = blueGetter(i) >> colorShift;
         colors[i * 4 + 3] = 255;
       }
 

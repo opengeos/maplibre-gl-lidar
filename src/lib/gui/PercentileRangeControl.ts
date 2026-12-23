@@ -1,5 +1,6 @@
 import type { ColorRangeConfig } from '../core/types';
 import { DualRangeSlider } from './DualRangeSlider';
+import { formatNumericValue, getAdaptiveRangeStep } from '../utils/helpers';
 
 /** Default percentile values */
 const DEFAULT_PERCENTILE_LOW = 2;
@@ -346,18 +347,7 @@ export class PercentileRangeControl {
    * Gets the appropriate step value for absolute slider based on data range.
    */
   private _getAbsoluteStep(bounds: { min: number; max: number }): number {
-    const range = bounds.max - bounds.min;
-    if (range <= 1) {
-      return 0.01;
-    } else if (range <= 10) {
-      return 0.1;
-    } else if (range <= 100) {
-      return 1;
-    } else if (range <= 1000) {
-      return 1;
-    } else {
-      return Math.round(range / 100);
-    }
+    return getAdaptiveRangeStep(bounds);
   }
 
   /**
@@ -365,15 +355,7 @@ export class PercentileRangeControl {
    */
   private _formatAbsoluteValue(value: number): string {
     const bounds = this._options.dataBounds || { min: 0, max: 100 };
-    const range = bounds.max - bounds.min;
-
-    if (range <= 1) {
-      return value.toFixed(2);
-    } else if (range <= 10) {
-      return value.toFixed(1);
-    } else {
-      return value.toFixed(0);
-    }
+    return formatNumericValue(value, this._getAbsoluteStep(bounds));
   }
 
   /**

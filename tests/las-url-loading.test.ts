@@ -19,13 +19,14 @@ vi.mock('copc', async (importOriginal) => {
 const LAS_URL = 'https://example.com/points.las';
 const HEADER_LENGTH = 227;
 const VLR_LENGTH = 54 + 192;
-const POINT_LENGTH = 22; // Format 0 plus one uint16 extra attribute
 const HEIGHTS = Array.from({ length: 20 }, (_, i) => i * 10);
 
 /** Builds an uncompressed LAS file with one uint16 Extra Bytes attribute, "Height". */
-function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as number | undefined } = {}): ArrayBuffer {
+function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as number | undefined, rgb = undefined as number[] | undefined } = {}): ArrayBuffer {
   const dataOffset = HEADER_LENGTH + VLR_LENGTH;
-  const buffer = new ArrayBuffer(dataOffset + HEIGHTS.length * POINT_LENGTH);
+  const baseLength = rgb ? 26 : 20; // Point format 2 or 0
+  const pointLength = baseLength + 2;
+  const buffer = new ArrayBuffer(dataOffset + HEIGHTS.length * pointLength);
   const view = new DataView(buffer);
   const text = (offset: number, value: string) =>
     new Uint8Array(buffer).set(new TextEncoder().encode(value), offset);
@@ -36,7 +37,8 @@ function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as numb
   view.setUint16(94, HEADER_LENGTH, true);
   view.setUint32(96, dataOffset, true);
   view.setUint32(100, 1, true);
-  view.setUint16(105, POINT_LENGTH, true);
+  view.setUint8(104, rgb ? 2 : 0);
+  view.setUint16(105, pointLength, true);
   view.setUint32(107, HEIGHTS.length, true);
   for (let axis = 0; axis < 3; axis++) view.setFloat64(131 + axis * 8, 0.01, true);
   [x, x, y, y, 0, 0].forEach((v, i) => view.setFloat64(179 + i * 8, v, true));
@@ -52,10 +54,11 @@ function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as numb
   }
 
   HEIGHTS.forEach((height, i) => {
-    const offset = dataOffset + i * POINT_LENGTH;
+    const offset = dataOffset + i * pointLength;
     view.setInt32(offset, x * 100, true);
     view.setInt32(offset + 4, y * 100, true);
-    view.setUint16(offset + 20, height, true);
+    rgb?.forEach((channel, c) => view.setUint16(offset + 20 + c * 2, channel, true));
+    view.setUint16(offset + baseLength, height, true);
   });
   return buffer;
 }
@@ -94,6 +97,15 @@ describe('loading a regular LAS file from a URL', () => {
     expect(Array.from(data.extraAttributes!.Height)).toEqual(
       HEIGHTS.map((height) => (height === 30 ? NaN : height))
     );
+  });
+
+  it.each([
+    ['16-bit', [65280, 128, 0], [255, 0, 0, 255]],
+    ['8-bit', [255, 128, 0], [255, 128, 0, 255]],
+  ])('reads %s colors', async (_depth, rgb, expected) => {
+    serve(buildLas({ rgb }));
+    const data = await new PointCloudLoader().load(LAS_URL);
+    expect(Array.from(data.colors!.slice(0, 4))).toEqual(expected);
   });
 
   it('rejects projected coordinates without a CRS', async () => {

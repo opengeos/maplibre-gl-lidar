@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ColorSchemeProcessor } from '../src/lib/colorizers/ColorScheme';
+import { ColorSchemeProcessor, getAttributeValues } from '../src/lib/colorizers/ColorScheme';
+import { computePercentileBounds } from '../src/lib/utils/helpers';
 import { LidarControl } from '../src/lib/core/LidarControl';
 import { PointCloudManager } from '../src/lib/layers/PointCloudManager';
 import type { DeckOverlay } from '../src/lib/core/DeckOverlay';
@@ -100,6 +101,47 @@ describe('range filter', () => {
 
     manager.setFilterRange(null);
     expect(layer('a')!.props.data.length).toBe(5);
+  });
+});
+
+describe('attribute range', () => {
+  it('ignores space reserved for nodes still loading', () => {
+    const data = {
+      ...cloud([0, 0, 0, 0], [0, 0, 10, 20]),
+      nodeRanges: [{ key: '0-0-0-0', start: 2, count: 2 }],
+    };
+    const result = new ColorSchemeProcessor().getColorsWithBounds(data, amplitude, {
+      usePercentile: false,
+    });
+    expect(result.dataBounds).toEqual({ min: 10, max: 20 });
+    expect(result.bounds).toEqual({ min: 10, max: 20 });
+  });
+
+  it('does not take inherited properties for attributes', () => {
+    expect(getAttributeValues(cloud([0], [1]), 'constructor')).toBeUndefined();
+  });
+
+  it('is cleared when the only cloud with it loses its values', () => {
+    const { manager } = setup({ colorScheme: amplitude });
+    manager.addPointCloud('a', cloud([0, 0], [10, 20]));
+    expect(manager.getLastComputedBounds()).toBeDefined();
+
+    manager.updatePointCloud('a', cloud([0, 0], [NaN, NaN]));
+    expect(manager.getLastComputedBounds()).toBeUndefined();
+  });
+
+  it('is found when sampling hits only no-data', () => {
+    const values = Float32Array.from({ length: 200000 }, (_, i) => (i % 2 ? 100 + (i % 101) : NaN));
+    const { min, max } = computePercentileBounds(values, 0, 100);
+    expect([min, max]).toEqual([100, 200]);
+
+    const { manager } = setup({ colorScheme: amplitude, usePercentile: false });
+    manager.addGroup('set');
+    const tile = { ...cloud([]), pointCount: 200000, positions: new Float32Array(600000) };
+    manager.updateGroupMember('set', 'a', { ...tile, extraAttributes: { Amplitude: values } });
+    manager.updateGroupMember('set', 'b', cloud([0, 0], [NaN, NaN]));
+    expect(manager.getLastComputedBounds()!.min).toBeCloseTo(100, 0);
+    expect(manager.getLastComputedBounds()!.max).toBeCloseTo(200, 0);
   });
 });
 

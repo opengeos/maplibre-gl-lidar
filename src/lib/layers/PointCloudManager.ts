@@ -162,8 +162,8 @@ export class PointCloudManager {
     if (result.bounds && followsGlobalColors) {
       this._lastComputedBounds = result.bounds;
       this._globalColorBounds.set(id, result.bounds);
-    } else {
-      this._globalColorBounds.delete(id);
+    } else if (this._globalColorBounds.delete(id)) {
+      this._reselectBounds();
     }
     return result;
   }
@@ -464,18 +464,25 @@ export class PointCloudManager {
     if (total === 0) return null;
 
     const stride = Math.ceil(total / GROUP_SAMPLE_SIZE);
-    const sample: number[] = [];
-    for (const { data, start, count } of runs) {
-      const source = attribute
-        ? getAttributeValues(data, attribute)
-        : byIntensity
-          ? data.intensities
-          : undefined;
-      for (let i = start; i < start + count; i += stride) {
-        const value = source ? source[i] : data.positions[i * 3 + 2];
-        if (!Number.isNaN(value)) sample.push(value);
+    const takeSample = (step: number, keepEvery: number): number[] => {
+      const values: number[] = [];
+      let valid = 0;
+      for (const { data, start, count } of runs) {
+        const source = attribute
+          ? getAttributeValues(data, attribute)
+          : byIntensity
+            ? data.intensities
+            : undefined;
+        for (let i = start; i < start + count; i += step) {
+          const value = source ? source[i] : data.positions[i * 3 + 2];
+          if (!Number.isNaN(value) && valid++ % keepEvery === 0) values.push(value);
+        }
       }
-    }
+      return values;
+    };
+    let sample = takeSample(stride, 1);
+    // The stride may have hit only no-data; look at every point before giving up
+    if (sample.length === 0 && stride > 1) sample = takeSample(1, stride);
     if (sample.length === 0) return null;
 
     if (absolute) {

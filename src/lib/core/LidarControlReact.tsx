@@ -128,11 +128,29 @@ export function LidarControlReact({
         controlRef.current.setOpacity(options.opacity);
       }
 
-      if (options.colorScheme !== undefined && options.colorScheme !== currentState.colorScheme) {
+      // Compared by value, since a custom scheme may be a new object on every render
+      if (
+        options.colorScheme !== undefined &&
+        JSON.stringify(options.colorScheme) !== JSON.stringify(currentState.colorScheme)
+      ) {
         controlRef.current.setColorScheme(options.colorScheme);
       }
     }
   }, [options.collapsed, options.pointSize, options.opacity, options.colorScheme]);
+
+  // Apply filterRange when the prop itself changes, after any color scheme change,
+  // which resets the filter. The constructor applies the initial value.
+  const filterRangeKey = JSON.stringify(options.filterRange);
+  const appliedFilterRangeKey = useRef(filterRangeKey);
+  useEffect(() => {
+    if (filterRangeKey === appliedFilterRangeKey.current) return;
+    appliedFilterRangeKey.current = filterRangeKey;
+    if (options.filterRange) {
+      controlRef.current?.setFilterRange(options.filterRange[0], options.filterRange[1]);
+    } else {
+      controlRef.current?.clearFilterRange();
+    }
+  }, [filterRangeKey]);
 
   return null;
 }

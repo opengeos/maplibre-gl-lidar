@@ -1,3 +1,4 @@
+import { isGradientColorScheme } from '../colorizers/ColorScheme';
 import type {
   ColorRangeConfig,
   ColorScheme,
@@ -196,7 +197,9 @@ export function createLidarSharePayload(
       colormap: state.colormap,
       colorRange: state.colorRange,
       elevationRange: state.elevationRange,
-      filterRange: state.filterRange,
+      // Classification and rgb have no range filter, and the payload can't say
+      // which scheme a suspended one belongs to
+      filterRange: isGradientColorScheme(state.colorScheme) ? state.filterRange : null,
       pickable: state.pickable,
       zOffsetEnabled: state.zOffsetEnabled,
       zOffset: state.zOffset,

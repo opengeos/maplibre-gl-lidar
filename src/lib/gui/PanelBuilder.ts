@@ -294,7 +294,7 @@ export class PanelBuilder {
     }
 
     // Keep range filter bounds on the current color scheme's domain
-    if (this._filterSlider && state.pointClouds.length > 0) {
+    if (this._filterSlider && (state.pointClouds.length > 0 || this._hasKnownFilterBounds())) {
       const bounds = this._getDataBoundsForCurrentScheme();
       this._filterSlider.setStep(getAdaptiveRangeStep(bounds));
       this._filterSlider.setBounds(bounds.min, bounds.max);

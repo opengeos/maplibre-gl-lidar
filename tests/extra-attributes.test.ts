@@ -21,6 +21,10 @@ describe('extra attribute storage', () => {
     expect(getExtraArrayType({ type, size, offset })).toBe(expected);
   });
 
+  it('uses float64 for scaled values', () => {
+    expect(getExtraBytesArrayType(definition({ scale: 0.01 }), 'A')).toBe('float64');
+  });
+
   it('uses float32 for a dimension without a definition', () => {
     expect(getExtraBytesArrayType([], 'A')).toBe('float32');
   });

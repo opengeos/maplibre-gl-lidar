@@ -316,7 +316,7 @@ export class ColorSchemeProcessor {
     }
 
     const values = getAttributeValues(data, config.attribute);
-    const valueBounds = values ? computeValueBounds(values, data.pointCount) : undefined;
+    const valueBounds = values ? computeValueBounds(getLoadedValues(data, values)) : undefined;
     if (!values || !valueBounds) {
       // This point cloud lacks the attribute (or has only no-data values). Draw
       // it in a neutral color, with no bounds, so it isn't mistaken for colored
@@ -364,13 +364,12 @@ export class ColorSchemeProcessor {
     ramp: ColorRamp,
     colorRange?: ColorRangeConfig,
     usePercentile?: boolean,
-    dataBounds: { min: number; max: number } = computeValueBounds(values, data.pointCount) ?? {
-      min: 0,
-      max: 1,
-    }
+    dataBounds?: { min: number; max: number }
   ): ColorResult {
     // Compute color bounds based on configuration
-    const bounds = this._computeBounds(values, dataBounds, colorRange, usePercentile);
+    const loaded = getLoadedValues(data, values);
+    dataBounds ??= computeValueBounds(loaded) ?? { min: 0, max: 1 };
+    const bounds = this._computeBounds(loaded, dataBounds, colorRange, usePercentile);
     this._lastComputedBounds = bounds;
 
     const { min, max } = bounds;
@@ -520,7 +519,12 @@ export function getAttributeValues(
   data: PointCloudData,
   attribute: string
 ): AttributeArray | undefined {
-  const source = data.extraAttributes?.[attribute];
+  const attributes = data.extraAttributes;
+  // Own entries only: 'constructor' would find an inherited function
+  const source =
+    attributes && Object.prototype.hasOwnProperty.call(attributes, attribute)
+      ? attributes[attribute]
+      : undefined;
   return source && source.length > 0 ? source : undefined;
 }
 
@@ -577,17 +581,37 @@ export function getCustomColorRamp(scheme: ColorScheme): ColorRamp | undefined {
 }
 
 /**
- * Computes the min and max of the first `count` values, ignoring NaN.
+ * Gets the values of loaded points. A streamed cloud's buffers also hold zeroed
+ * space for nodes still being downloaded, which must not count toward a range.
+ *
+ * @param data - Point cloud data
+ * @param values - Per-point values
+ * @returns `values` itself when every point is loaded, otherwise a copy without the gaps
+ */
+function getLoadedValues(data: PointCloudData, values: ArrayLike<number>): ArrayLike<number> {
+  const ranges = data.nodeRanges;
+  const total = ranges?.reduce((sum, range) => sum + range.count, 0) ?? data.pointCount;
+  if (!ranges || total >= data.pointCount) return values;
+
+  const loaded = new Float64Array(total);
+  let next = 0;
+  for (const { start, count } of ranges) {
+    for (let i = start; i < start + count; i++) loaded[next++] = values[i];
+  }
+  return loaded;
+}
+
+/**
+ * Computes the min and max of values, ignoring NaN.
  *
  * @returns The bounds, or undefined if there are no non-NaN values
  */
 function computeValueBounds(
-  values: ArrayLike<number>,
-  count: number
+  values: ArrayLike<number>
 ): { min: number; max: number } | undefined {
   let min = Infinity;
   let max = -Infinity;
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < values.length; i++) {
     const value = values[i];
     if (value < min) {
       min = value;

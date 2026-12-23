@@ -939,8 +939,9 @@ export class LidarControl implements IControl {
       });
 
       // Update computed color bounds for colorbar display
-      this._updateComputedColorBounds();
+      const attributeBoundsChanged = this._updateComputedColorBounds();
       this._panelBuilder?.updateState(this._state);
+      if (attributeBoundsChanged) this._emit('statechange');
 
       // Emit load event
       this._emitWithData('load', { pointCloud: info });
@@ -1203,8 +1204,9 @@ export class LidarControl implements IControl {
       });
 
       // Update computed color bounds for colorbar display
-      this._updateComputedColorBounds();
+      const attributeBoundsChanged = this._updateComputedColorBounds();
       this._panelBuilder?.updateState(this._state);
+      if (attributeBoundsChanged) this._emit('statechange');
 
       // Start viewport-based loading
       viewportManager.start();
@@ -1759,8 +1761,9 @@ export class LidarControl implements IControl {
       });
 
       // Update computed color bounds for colorbar display
-      this._updateComputedColorBounds();
+      const attributeBoundsChanged = this._updateComputedColorBounds();
       this._panelBuilder?.updateState(this._state);
+      if (attributeBoundsChanged) this._emit('statechange');
 
       // Start viewport-based loading
       viewportManager.start();
@@ -2083,8 +2086,9 @@ export class LidarControl implements IControl {
       });
 
       // Update computed color bounds for colorbar display
-      this._updateComputedColorBounds();
+      const attributeBoundsChanged = this._updateComputedColorBounds();
       this._panelBuilder?.updateState(this._state);
+      if (attributeBoundsChanged) this._emit('statechange');
 
       this._emitWithData('load', { pointCloud: info });
 
