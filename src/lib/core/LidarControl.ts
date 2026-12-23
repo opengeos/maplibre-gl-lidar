@@ -238,7 +238,7 @@ export class LidarControl implements IControl {
       showColorbar: this._options.showColorbar ?? true,
       usePercentile: this._options.usePercentile,
       elevationRange: this._options.elevationRange,
-      filterRange: this._options.filterRange,
+      filterRange: this._options.colorScheme === 'elevation' ? null : this._options.filterRange,
       pointBudget: this._options.pointBudget,
       pickable: this._options.pickable,
       loading: false,
@@ -2518,14 +2518,17 @@ export class LidarControl implements IControl {
 
   /**
    * Sets the range filter, excluding points whose value for the current
-   * color scheme falls outside [min, max].
+   * color scheme falls outside [min, max]. Ignored while coloring by
+   * elevation; use {@link setElevationRange} instead.
    *
    * @param min - Minimum value
    * @param max - Maximum value
    */
   setFilterRange(min: number, max: number): void {
+    if (this._state.colorScheme === 'elevation') return;
     this._state.filterRange = [min, max];
     this._pointCloudManager?.setFilterRange([min, max]);
+    this._panelBuilder?.updateState(this._state);
     this._emit('stylechange');
     this._emit('statechange');
   }
@@ -2536,6 +2539,7 @@ export class LidarControl implements IControl {
   clearFilterRange(): void {
     this._state.filterRange = null;
     this._pointCloudManager?.setFilterRange(null);
+    this._panelBuilder?.updateState(this._state);
     this._emit('stylechange');
     this._emit('statechange');
   }
@@ -2810,6 +2814,7 @@ export class LidarControl implements IControl {
       !boundsEqual(attributeDataBounds, this._state.attributeDataBounds)
     ) {
       this._panelBuilder?.updateState(this._state);
+      this._emit('statechange');
     }
   }
 

@@ -332,7 +332,16 @@ export class ColorSchemeProcessor {
 
     const ramp = getCustomColorRamp(config) ?? COLORMAPS[colormap] ?? COLORMAPS.viridis;
     const domain = config.domain ? { min: config.domain[0], max: config.domain[1] } : valueBounds;
-    return this._colorByValues(data, colors, values, ramp, colorRange, usePercentile, domain);
+    const result = this._colorByValues(
+      data,
+      colors,
+      values,
+      ramp,
+      colorRange,
+      usePercentile,
+      domain
+    );
+    return { ...result, dataBounds: valueBounds };
   }
 
   /**
@@ -345,7 +354,7 @@ export class ColorSchemeProcessor {
    * @param ramp - Color ramp to interpolate
    * @param colorRange - Color range configuration
    * @param usePercentile - Legacy percentile flag
-   * @param dataBounds - Full range of the values; computed from `values` when omitted
+   * @param dataBounds - Range to color by default; computed from `values` when omitted
    * @returns ColorResult with colors, computed bounds and data bounds
    */
   private _colorByValues(
@@ -530,12 +539,13 @@ export function getElevationValues(data: PointCloudData): Float32Array {
 }
 
 /**
- * Resolves the per-point values a color scheme colors by, mirroring each
- * colorizer's fallbacks so a range filter matches what is rendered.
+ * Resolves the per-point values a color scheme colors by, for range filtering.
+ * Ignores the colorizers' elevation fallback, whose values have other units.
  *
  * @param data - Point cloud data
  * @param scheme - Color scheme to resolve values for
- * @returns Per-point values, or undefined when the scheme has no continuous domain
+ * @returns Per-point values, or undefined when the scheme has no continuous
+ *   domain or the point cloud lacks the values
  */
 export function getSchemeFilterValues(
   data: PointCloudData,
@@ -549,7 +559,7 @@ export function getSchemeFilterValues(
     case 'rgb':
       return undefined;
     case 'intensity':
-      return data.hasIntensity && data.intensities ? data.intensities : getElevationValues(data);
+      return data.hasIntensity ? data.intensities : undefined;
     case 'elevation':
     default:
       return getElevationValues(data);

@@ -290,6 +290,7 @@ export class PanelBuilder {
           this._filterSliderContainer.style.display = hasFilter ? 'block' : 'none';
         }
       }
+      this._filterCheckbox.disabled = !hasFilter && !this._hasKnownFilterBounds();
     }
 
     // Keep range filter bounds on the current color scheme's domain
@@ -695,6 +696,14 @@ export class PanelBuilder {
     return isGradientColorScheme(colorScheme) && colorScheme !== 'elevation';
   }
 
+  /** False while a custom attribute's range is unknown, i.e. before any data has it. */
+  private _hasKnownFilterBounds(): boolean {
+    const { colorScheme, attributeDataBounds, computedColorBounds } = this._state;
+    return (
+      typeof colorScheme === 'string' || (attributeDataBounds ?? computedColorBounds) !== undefined
+    );
+  }
+
   /**
    * Builds the range filter controls (checkbox + dual slider), which exclude
    * points outside the range for the current "Color By" attribute.
@@ -714,6 +723,7 @@ export class PanelBuilder {
     checkbox.type = 'checkbox';
     checkbox.id = 'lidar-filter-range-checkbox';
     checkbox.checked = this._state.filterRange !== null;
+    checkbox.disabled = !checkbox.checked && !this._hasKnownFilterBounds();
     checkbox.style.marginRight = '6px';
     this._filterCheckbox = checkbox;
 
@@ -761,10 +771,8 @@ export class PanelBuilder {
         this._filterSlider?.setStep(getAdaptiveRangeStep(newBounds));
         this._filterSlider?.setBounds(newBounds.min, newBounds.max);
         this._filterSlider?.setRange(newBounds.min, newBounds.max);
-        const range = this._filterSlider?.getRange();
-        if (range) {
-          this._callbacks.onFilterRangeChange(range);
-        }
+        // Not the slider's own values, which are rounded to its step
+        this._callbacks.onFilterRangeChange([newBounds.min, newBounds.max]);
       } else {
         this._callbacks.onFilterRangeChange(null);
       }

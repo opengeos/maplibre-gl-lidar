@@ -478,15 +478,14 @@ export class PointCloudManager {
     }
     if (sample.length === 0) return null;
 
-    const values = Float32Array.from(sample);
     if (absolute) {
       // Only the end the user left open comes from the data.
-      const data = computePercentileBounds(values, 0, 100);
+      const data = computePercentileBounds(sample, 0, 100);
       return { min: absolute.absoluteMin ?? data.min, max: absolute.absoluteMax ?? data.max };
     }
 
     return computePercentileBounds(
-      values,
+      sample,
       full ? 0 : range?.percentileLow ?? 2,
       full ? 100 : range?.percentileHigh ?? 98,
     );
@@ -947,8 +946,8 @@ export class PointCloudManager {
       return;
     }
 
-    // Build filtered indices list. Schemes without a continuous domain have
-    // no filter values, so the range filter passes every point.
+    // Build filtered indices list. Schemes without a continuous domain and
+    // clouds without the values have nothing to filter by, so every point passes.
     // The range is in the manager-wide scheme's units, so per-cloud schemes are ignored.
     const filterValues = filterRange
       ? getSchemeFilterValues(data, this._options.colorScheme)

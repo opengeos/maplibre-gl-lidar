@@ -32,7 +32,9 @@ export function formatNumericValue(value: number, step: number): string {
  */
 export function getAdaptiveRangeStep(bounds: { min: number; max: number }): number {
   const range = bounds.max - bounds.min;
-  if (range <= 1) {
+  if (range > 0 && range < 0.1) {
+    return 10 ** Math.floor(Math.log10(range / 10));
+  } else if (range <= 1) {
     return 0.01;
   } else if (range <= 10) {
     return 0.1;

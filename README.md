@@ -227,7 +227,7 @@ const showOnlyBuildings = () => {
 </template>
 ```
 
-Available methods: `loadPointCloud`, `unloadPointCloud`, `flyToPointCloud`, `setPointSize`, `setColorScheme`, `setOpacity`, `setPickable`, `setUsePercentile`, `setElevationRange`, `clearElevationRange`, `setFilterRange`, `clearFilterRange`, `setZOffset`, `setZOffsetEnabled`, `getShareUrl`, `restoreFromUrl`, `toggle`, `expand`, `collapse`, `getState`, `getPointClouds`, `stopStreaming`, `isStreaming`.
+Available methods: `loadPointCloud`, `unloadPointCloud`, `flyToPointCloud`, `setPointSize`, `setColorScheme`, `setOpacity`, `setPickable`, `setUsePercentile`, `setElevationRange`, `clearElevationRange`, `setZOffset`, `setZOffsetEnabled`, `getShareUrl`, `restoreFromUrl`, `toggle`, `expand`, `collapse`, `getState`, `getPointClouds`, `stopStreaming`, `isStreaming`.
 
 **Vue examples:** [EPT Streaming](https://mapcn-vue.geoql.in/examples/lidar-ept) · [Classification Filter](https://mapcn-vue.geoql.in/examples/lidar-classification)
 **Full docs:** [@geoql/v-maplibre LidarControl](https://v-maplibre.geoql.in/controls/lidar)
@@ -266,7 +266,7 @@ interface LidarControlOptions {
 
   // Filters and adjustments
   elevationRange?: [number, number] | null; // Elevation filter
-  filterRange?: [number, number] | null; // Filter by the color scheme's value, e.g. intensity (default: null)
+  filterRange?: [number, number] | null; // Filter by the color scheme's value, e.g. intensity; ignored for elevation (default: null)
   zOffsetEnabled?: boolean; // Enable Z offset adjustment (default: false)
   zOffset?: number; // Z offset in meters (default: 0)
   autoZOffset?: boolean; // Shift clouds down to elevation 0; set false when using interleaved with 3D terrain (default: true)
@@ -314,7 +314,7 @@ setUsePercentile(usePercentile: boolean): void
 getUsePercentile(): boolean
 setElevationRange(min: number, max: number): void
 clearElevationRange(): void
-setFilterRange(min: number, max: number): void
+setFilterRange(min: number, max: number): void // Ignored while coloring by elevation
 clearFilterRange(): void
 setPickable(pickable: boolean): void
 
