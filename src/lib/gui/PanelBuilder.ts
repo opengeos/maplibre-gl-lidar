@@ -295,7 +295,7 @@ export class PanelBuilder {
 
     // Keep range filter bounds on the current color scheme's domain
     if (this._filterSlider && (state.pointClouds.length > 0 || this._hasKnownFilterBounds())) {
-      const bounds = this._getDataBoundsForCurrentScheme();
+      const bounds = this._getFilterSliderBounds();
       this._filterSlider.setStep(getAdaptiveRangeStep(bounds));
       this._filterSlider.setBounds(bounds.min, bounds.max);
       if (state.filterRange) {
@@ -705,6 +705,16 @@ export class PanelBuilder {
   }
 
   /**
+   * Gets the filter slider's bounds: the data range, widened to hold the set
+   * filter. The slider would otherwise clamp the filter and narrow it when moved.
+   */
+  private _getFilterSliderBounds(): { min: number; max: number } {
+    const { min, max } = this._getDataBoundsForCurrentScheme();
+    const [low, high] = this._state.filterRange ?? [min, max];
+    return { min: Math.min(min, low), max: Math.max(max, high) };
+  }
+
+  /**
    * Builds the range filter controls (checkbox + dual slider), which exclude
    * points outside the range for the current "Color By" attribute.
    */
@@ -745,7 +755,7 @@ export class PanelBuilder {
     this._filterSliderContainer = sliderContainer;
 
     // The default formatter scales decimals to the step, kept in sync via setStep()
-    const bounds = this._getDataBoundsForCurrentScheme();
+    const bounds = this._getFilterSliderBounds();
     this._filterSlider = new DualRangeSlider({
       label: 'Range',
       min: bounds.min,

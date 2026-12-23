@@ -238,3 +238,22 @@ describe('PanelBuilder elevation filter', () => {
     expect(onElevationRangeChange).not.toHaveBeenCalled();
   });
 });
+
+describe('PanelBuilder range filter', () => {
+  it('keeps a filter that extends past the data when a thumb is moved', () => {
+    const onFilterRangeChange = vi.fn();
+    const state: LidarState = { ...createState(), colorScheme: 'intensity', filterRange: [-5, 1] };
+    const builder = new PanelBuilder(createCallbacks({ onFilterRangeChange }), state);
+    const inputs = builder
+      .build()
+      .querySelector('#lidar-filter-range-checkbox')!
+      .closest('.lidar-control-group')!
+      .querySelectorAll<HTMLInputElement>('input[type="range"]');
+    builder.updateState(state);
+
+    inputs[1].value = '0.5';
+    inputs[1].dispatchEvent(new Event('input'));
+
+    expect(onFilterRangeChange).toHaveBeenLastCalledWith([-5, 0.5]);
+  });
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ColorSchemeProcessor, getAttributeValues } from '../src/lib/colorizers/ColorScheme';
-import { computePercentileBounds } from '../src/lib/utils/helpers';
+import { computePercentileBounds, formatNumericValue } from '../src/lib/utils/helpers';
 import { LidarControl } from '../src/lib/core/LidarControl';
 import { PointCloudManager } from '../src/lib/layers/PointCloudManager';
 import type { DeckOverlay } from '../src/lib/core/DeckOverlay';
@@ -130,6 +130,16 @@ describe('attribute range', () => {
     expect(manager.getLastComputedBounds()).toBeUndefined();
   });
 
+  it('falls back to the most recently updated cloud', () => {
+    const { manager } = setup({ colorScheme: amplitude });
+    for (const id of ['a', 'b', 'c']) manager.addPointCloud(id, cloud([0, 0], [10, 20]));
+    manager.updatePointCloud('b', cloud([0, 0], [50, 60]));
+    const latest = manager.getLastComputedBounds();
+
+    manager.updatePointCloud('a', cloud([0, 0], [NaN, NaN]));
+    expect(manager.getLastComputedBounds()).toEqual(latest);
+  });
+
   it('is found when sampling hits only no-data', () => {
     const values = Float32Array.from({ length: 200000 }, (_, i) => (i % 2 ? 100 + (i % 101) : NaN));
     const { min, max } = computePercentileBounds(values, 0, 100);
@@ -143,6 +153,10 @@ describe('attribute range', () => {
     expect(manager.getLastComputedBounds()!.min).toBeCloseTo(100, 0);
     expect(manager.getLastComputedBounds()!.max).toBeCloseTo(200, 0);
   });
+});
+
+it('formats values whose step needs more decimals than toFixed allows', () => {
+  expect(formatNumericValue(1e-101, 1e-102)).toBe('1.00e-101');
 });
 
 describe('range filter on an attribute', () => {

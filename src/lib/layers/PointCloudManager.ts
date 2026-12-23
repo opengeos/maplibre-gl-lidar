@@ -235,6 +235,12 @@ export class PointCloudManager {
     if (existing) {
       // Recalculate colors for new data
       const result = this._computeColors(id, data, existing.styleOverride);
+      // The most recently updated cloud comes last, for _reselectBounds()
+      const colorBounds = this._globalColorBounds.get(id);
+      if (colorBounds) {
+        this._globalColorBounds.delete(id);
+        this._globalColorBounds.set(id, colorBounds);
+      }
       this._pointClouds.set(id, {
         id,
         data,

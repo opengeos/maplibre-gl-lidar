@@ -20,7 +20,8 @@ export function clamp(value: number, min: number, max: number): number {
 export function formatNumericValue(value: number, step: number): string {
   if (step === 0) return value.toString();
   const decimals = Math.max(0, -Math.floor(Math.log10(step)));
-  return value.toFixed(decimals);
+  // toFixed() throws above 100 decimals
+  return decimals > 100 ? value.toExponential(2) : value.toFixed(decimals);
 }
 
 /**
@@ -171,7 +172,7 @@ export function computePercentile(
   // representation), skipping NaN
   const count = Math.min(arr.length, maxSamples);
   const step = arr.length / count;
-  let values: number[] = [];
+  const values: number[] = [];
   for (let i = 0; i < count; i++) {
     const value = arr[Math.floor(i * step)];
     if (!Number.isNaN(value)) {
@@ -180,9 +181,13 @@ export function computePercentile(
   }
   if (values.length === 0 && arr.length > count) {
     // The sample may have hit only no-data; look at every value before giving up
-    const valid = Array.from(arr).filter((value) => !Number.isNaN(value));
-    const stride = Math.ceil(valid.length / maxSamples);
-    values = valid.filter((_, i) => i % stride === 0);
+    let validCount = 0;
+    for (let i = 0; i < arr.length; i++) if (!Number.isNaN(arr[i])) validCount++;
+    const stride = Math.ceil(validCount / maxSamples);
+    let seen = 0;
+    for (let i = 0; i < arr.length; i++) {
+      if (!Number.isNaN(arr[i]) && seen++ % stride === 0) values.push(arr[i]);
+    }
   }
   if (values.length === 0) return 0;
 
