@@ -965,7 +965,8 @@ export class PointCloudManager {
       if (
         filterRange !== null &&
         filterValues &&
-        (filterValues[i] < filterRange[0] || filterValues[i] > filterRange[1])
+        // Negated so that no-data (NaN) fails the filter
+        !(filterValues[i] >= filterRange[0] && filterValues[i] <= filterRange[1])
       ) {
         continue;
       }

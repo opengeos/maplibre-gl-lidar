@@ -103,6 +103,17 @@ describe('range filter', () => {
   });
 });
 
+describe('range filter on an attribute', () => {
+  it('drops no-data points', () => {
+    const { manager, layer } = setup({ colorScheme: amplitude });
+    manager.addPointCloud('a', cloud([0, 0, 0], [0, NaN, 10]));
+    expect(layer('a')!.props.data.length).toBe(3);
+
+    manager.setFilterRange([0, 10]);
+    expect(layer('a')!.props.data.length).toBe(2);
+  });
+});
+
 describe('range resets when the color scheme changes', () => {
   it('keeps the range filter when returning to the same scheme', () => {
     const control = new LidarControl({ colorScheme: 'intensity' });

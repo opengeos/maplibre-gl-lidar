@@ -148,6 +148,16 @@ describe('share URL helpers', () => {
     expect(parseLidarSharePayloadFromUrl(url.toString())).toBeNull();
   });
 
+  it('keeps range filter end points exact', () => {
+    const filterRange: [number, number] = [1.23456789e-10, 0.1234567891234];
+    const url = createLidarShareUrl(
+      'https://example.com/',
+      createLidarSharePayload(createState({ filterRange }))
+    );
+
+    expect(parseLidarSharePayloadFromUrl(url)!.visualization.filterRange).toEqual(filterRange);
+  });
+
   it('omits non-shareable local file sources', () => {
     const payload = createLidarSharePayload(createState({
       pointClouds: [

@@ -1468,8 +1468,9 @@ export class LidarControl implements IControl {
       if (classifications.size > this._state.availableClassifications.size) {
         this.setState({ availableClassifications: classifications });
       }
-      this._updateComputedColorBounds();
+      const attributeBoundsChanged = this._updateComputedColorBounds();
       this._panelBuilder?.updateState(this._state);
+      if (attributeBoundsChanged) this._emit('statechange');
       this._emit('streamingprogress');
     });
 
@@ -2518,8 +2519,9 @@ export class LidarControl implements IControl {
 
   /**
    * Sets the range filter, excluding points whose value for the current
-   * color scheme falls outside [min, max]. Ignored while coloring by
-   * elevation; use {@link setElevationRange} instead.
+   * color scheme falls outside [min, max] or is no-data. Applies to intensity
+   * and custom attributes. Ignored while coloring by elevation; use
+   * {@link setElevationRange} instead.
    *
    * @param min - Minimum value
    * @param max - Maximum value
@@ -2807,12 +2809,7 @@ export class LidarControl implements IControl {
     if (typeof this._state.colorScheme === 'string') {
       return;
     }
-    const { computedColorBounds, attributeDataBounds } = this._state;
-    this._updateComputedColorBounds();
-    if (
-      !boundsEqual(computedColorBounds, this._state.computedColorBounds) ||
-      !boundsEqual(attributeDataBounds, this._state.attributeDataBounds)
-    ) {
+    if (this._updateComputedColorBounds()) {
       this._panelBuilder?.updateState(this._state);
       this._emit('statechange');
     }
@@ -2821,12 +2818,15 @@ export class LidarControl implements IControl {
   /**
    * Updates the computed color bounds based on the current color scheme and range settings.
    * This is used to display accurate min/max values in the colorbar.
+   *
+   * @returns Whether the bounds changed while coloring by a custom attribute
    */
-  private _updateComputedColorBounds(): void {
+  private _updateComputedColorBounds(): boolean {
+    const { computedColorBounds, attributeDataBounds } = this._state;
     if (this._state.pointClouds.length === 0) {
       this._state.computedColorBounds = undefined;
       this._state.attributeDataBounds = undefined;
-      return;
+      return false;
     }
 
     // Attribute ranges aren't in the point cloud info, so take the colorizer's
@@ -2849,6 +2849,12 @@ export class LidarControl implements IControl {
     } else {
       this._state.computedColorBounds = this._getElevationBounds();
     }
+
+    return (
+      typeof colorScheme !== 'string' &&
+      (!boundsEqual(computedColorBounds, this._state.computedColorBounds) ||
+        !boundsEqual(attributeDataBounds, this._state.attributeDataBounds))
+    );
   }
 
   /**

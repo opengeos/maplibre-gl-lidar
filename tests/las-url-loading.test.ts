@@ -23,7 +23,7 @@ const POINT_LENGTH = 22; // Format 0 plus one uint16 extra attribute
 const HEIGHTS = Array.from({ length: 20 }, (_, i) => i * 10);
 
 /** Builds an uncompressed LAS file with one uint16 Extra Bytes attribute, "Height". */
-function buildLas({ minorVersion = 2 } = {}): ArrayBuffer {
+function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as number | undefined } = {}): ArrayBuffer {
   const dataOffset = HEADER_LENGTH + VLR_LENGTH;
   const buffer = new ArrayBuffer(dataOffset + HEIGHTS.length * POINT_LENGTH);
   const view = new DataView(buffer);
@@ -39,18 +39,22 @@ function buildLas({ minorVersion = 2 } = {}): ArrayBuffer {
   view.setUint16(105, POINT_LENGTH, true);
   view.setUint32(107, HEIGHTS.length, true);
   for (let axis = 0; axis < 3; axis++) view.setFloat64(131 + axis * 8, 0.01, true);
-  [10, 10, 20, 20, 0, 0].forEach((v, i) => view.setFloat64(179 + i * 8, v, true));
+  [x, x, y, y, 0, 0].forEach((v, i) => view.setFloat64(179 + i * 8, v, true));
 
   text(HEADER_LENGTH + 2, 'LASF_Spec');
   view.setUint16(HEADER_LENGTH + 18, 4, true);
   view.setUint16(HEADER_LENGTH + 20, 192, true);
   view.setUint8(HEADER_LENGTH + 54 + 2, 3); // uint16
   text(HEADER_LENGTH + 54 + 4, 'Height');
+  if (noData !== undefined) {
+    view.setUint8(HEADER_LENGTH + 54 + 3, 1); // has no-data
+    view.setBigUint64(HEADER_LENGTH + 54 + 40, BigInt(noData), true);
+  }
 
   HEIGHTS.forEach((height, i) => {
     const offset = dataOffset + i * POINT_LENGTH;
-    view.setInt32(offset, 1000, true);
-    view.setInt32(offset + 4, 2000, true);
+    view.setInt32(offset, x * 100, true);
+    view.setInt32(offset + 4, y * 100, true);
     view.setUint16(offset + 20, height, true);
   });
   return buffer;
@@ -81,6 +85,24 @@ describe('loading a regular LAS file from a URL', () => {
     expect(Array.from(fromUrl.extraAttributes!.Height)).toEqual(HEIGHTS);
     expect(fromUrl).toEqual(fromBuffer);
     expect(load).not.toHaveBeenCalled();
+  });
+
+  it('reads the declared no-data value as NaN', async () => {
+    serve(buildLas({ noData: 30 }));
+    const data = await new PointCloudLoader().load(LAS_URL);
+
+    expect(Array.from(data.extraAttributes!.Height)).toEqual(
+      HEIGHTS.map((height) => (height === 30 ? NaN : height))
+    );
+  });
+
+  it('rejects projected coordinates without a CRS', async () => {
+    serve(buildLas({ x: 500010, y: 4000020 }));
+    vi.mocked(load).mockResolvedValue({
+      attributes: { POSITION: { value: new Float64Array([500010, 4000020, 0]) } },
+    } as never);
+
+    await expect(new PointCloudLoader().load(LAS_URL)).rejects.toThrow('not in WGS84');
   });
 
   it('falls back to loaders.gl for unsupported LAS versions', async () => {

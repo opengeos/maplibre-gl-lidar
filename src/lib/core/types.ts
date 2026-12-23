@@ -254,7 +254,8 @@ export interface LidarControlOptions {
    * Range filter [min, max] or null for no filter. Excludes points whose
    * value for the current `colorScheme` falls outside this range. Resets to
    * `null` whenever the color scheme's domain changes or it switches to elevation.
-   * Ignored while coloring by elevation; use `elevationRange` instead.
+   * Applies to intensity and custom attributes; use `elevationRange` for
+   * elevation. Has no effect on classification or rgb.
    * @default null
    */
   filterRange?: [number, number] | null;

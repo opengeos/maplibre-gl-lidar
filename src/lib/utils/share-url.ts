@@ -278,8 +278,9 @@ export function createLidarShareUrl(currentUrl: string, payload: LidarSharePaylo
     url.searchParams.set('emax', formatQueryNumber(visualization.elevationRange[1]));
   }
   if (visualization.filterRange) {
-    url.searchParams.set('fmin', formatQueryNumber(visualization.filterRange[0]));
-    url.searchParams.set('fmax', formatQueryNumber(visualization.filterRange[1]));
+    // Unrounded: attributes have no fixed scale, and rounding could drop end points
+    url.searchParams.set('fmin', String(visualization.filterRange[0]));
+    url.searchParams.set('fmax', String(visualization.filterRange[1]));
   }
   url.searchParams.set('pick', formatQueryBoolean(visualization.pickable));
   url.searchParams.set('zoffEnabled', formatQueryBoolean(visualization.zOffsetEnabled));

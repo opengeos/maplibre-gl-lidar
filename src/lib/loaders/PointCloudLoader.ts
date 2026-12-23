@@ -7,6 +7,7 @@ import { LAZRsLoader } from '@loaders.gl/las';
 import proj4 from 'proj4';
 import type { AttributeArray, ExtraPointAttributes, PointCloudData, PointNodeRange } from './types';
 import type { PointCloudBounds } from '../core/types';
+import { getExtraBytesArrayType, withNoData } from './extra-attributes';
 
 /**
  * Configuration for attribute storage types
@@ -52,6 +53,20 @@ const CORE_DIMENSIONS = new Set([
   'Classification',
   'Red', 'Green', 'Blue',
 ]);
+
+/**
+ * Throws if bounds are not in valid WGS84 range, as when a file in a projected
+ * coordinate system has no usable CRS.
+ */
+function assertWgs84Bounds({ minX, minY, maxX, maxY }: PointCloudBounds): void {
+  if (Math.abs(minY) > 90 || Math.abs(maxY) > 90 || Math.abs(minX) > 180 || Math.abs(maxX) > 180) {
+    throw new Error(
+      'Point cloud coordinates are not in WGS84 (latitude/longitude) format. ' +
+      'The file appears to use a projected coordinate system but no valid projection information was found. ' +
+      'Please ensure the LAS file contains proper CRS metadata (WKT in VLR records).'
+    );
+  }
+}
 
 /**
  * Creates a typed array of the appropriate type for an attribute
@@ -412,6 +427,7 @@ export class PointCloudLoader {
         maxZ: header.max[2],
       };
     }
+    assertWgs84Bounds(bounds);
 
     coordinateOrigin = [
       (bounds.minX + bounds.maxX) / 2,
@@ -452,9 +468,11 @@ export class PointCloudLoader {
     const extraGetters: Map<string, (index: number) => number> = new Map();
     for (const dimName of Object.keys(view.dimensions || {})) {
       if (!CORE_DIMENSIONS.has(dimName)) {
-        const config = DIMENSION_CONFIGS[dimName] || { arrayType: 'float32' };
+        const config = DIMENSION_CONFIGS[dimName] || {
+          arrayType: getExtraBytesArrayType(extraBytes, dimName),
+        };
         extraAttributes[dimName] = createAttributeArray(config.arrayType, totalPoints);
-        extraGetters.set(dimName, view.getter(dimName));
+        extraGetters.set(dimName, withNoData(view.getter(dimName), extraBytes, dimName));
       }
     }
 
@@ -626,14 +644,7 @@ export class PointCloudLoader {
       maxZ = Math.max(maxZ, zScaled);
     }
 
-    // Validate that bounds are in valid WGS84 range
-    if (Math.abs(minY) > 90 || Math.abs(maxY) > 90 || Math.abs(minX) > 180 || Math.abs(maxX) > 180) {
-      throw new Error(
-        'Point cloud coordinates are not in WGS84 (latitude/longitude) format. ' +
-        'The file appears to use a projected coordinate system but no valid projection information was found. ' +
-        'Please ensure the LAS file contains proper CRS metadata (WKT in VLR records).'
-      );
-    }
+    assertWgs84Bounds({ minX, minY, minZ, maxX, maxY, maxZ });
 
     const bounds: PointCloudBounds = { minX, minY, minZ, maxX, maxY, maxZ };
     const coordinateOrigin: [number, number, number] = [
@@ -932,7 +943,9 @@ export class PointCloudLoader {
             if (!CORE_DIMENSIONS.has(dimName)) {
               availableDimensions.add(dimName);
               // Allocate array for this dimension
-              const config = DIMENSION_CONFIGS[dimName] || { arrayType: 'float32' };
+              const config = DIMENSION_CONFIGS[dimName] || {
+                arrayType: getExtraBytesArrayType(copc.eb, dimName),
+              };
               extraAttributes[dimName] = createAttributeArray(config.arrayType, totalPoints);
             }
           }
@@ -955,7 +968,7 @@ export class PointCloudLoader {
           try {
             const getter = view.getter(dimName);
             if (getter) {
-              extraGetters.set(dimName, getter);
+              extraGetters.set(dimName, withNoData(getter, copc.eb, dimName));
             }
           } catch {
             // Dimension not available in this node, skip
