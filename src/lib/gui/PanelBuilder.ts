@@ -1,10 +1,10 @@
 import type {
-  LidarState,
-  ColorScheme,
-  PointCloudInfo,
   ColormapName,
   ColorRangeConfig,
+  ColorScheme,
   LidarSampleDataset,
+  LidarState,
+  PointCloudInfo,
 } from '../core/types';
 import { FileInput } from './FileInput';
 import { RangeSlider } from './RangeSlider';
@@ -12,8 +12,15 @@ import { DualRangeSlider } from './DualRangeSlider';
 import { ClassificationLegend } from './ClassificationLegend';
 import { Colorbar } from './Colorbar';
 import { PercentileRangeControl } from './PercentileRangeControl';
-import { formatNumber } from '../utils/helpers';
-import { COLORMAP_NAMES, COLORMAP_LABELS } from '../colorizers/Colormaps';
+import { formatNumber, getAdaptiveRangeStep } from '../utils/helpers';
+import { COLORMAP_LABELS, COLORMAP_NAMES } from '../colorizers/Colormaps';
+import {
+  colorSchemeToDomainKey,
+  domainKeyToColorScheme,
+  formatAttributeLabel,
+  getCustomColorRamp,
+  isGradientColorScheme,
+} from '../colorizers/ColorScheme';
 
 /**
  * Callbacks for panel interactions
@@ -28,6 +35,7 @@ export interface PanelBuilderCallbacks {
   onColorRangeChange: (config: ColorRangeConfig) => void;
   onUsePercentileChange: (usePercentile: boolean) => void;
   onElevationRangeChange: (range: [number, number] | null) => void;
+  onFilterRangeChange: (range: [number, number] | null) => void;
   onPickableChange: (pickable: boolean) => void;
   onZOffsetEnabledChange: (enabled: boolean) => void;
   onZOffsetChange: (offset: number) => void;
@@ -51,6 +59,7 @@ export class PanelBuilder {
   private _sampleData: LidarSampleDataset[];
   private _sampleDataLabel: string;
   private _pointSizeReferenceZoom?: number;
+  private _colorAttributes: string[];
 
   // UI component references
   private _fileInput?: FileInput;
@@ -77,6 +86,10 @@ export class PanelBuilder {
   private _elevationAppliedRange?: [number, number];
   /** The range already set when the filter was ticked */
   private _elevationRangeAtTick: [number, number] | null = null;
+  private _filterSlider?: DualRangeSlider;
+  private _filterCheckbox?: HTMLInputElement;
+  private _filterSliderContainer?: HTMLElement;
+  private _filterRangeContainer?: HTMLElement;
   private _zOffsetCheckbox?: HTMLInputElement;
   private _zOffsetSlider?: RangeSlider;
   private _zOffsetSliderContainer?: HTMLElement;
@@ -94,6 +107,7 @@ export class PanelBuilder {
       sampleData?: LidarSampleDataset[];
       sampleDataLabel?: string;
       pointSizeReferenceZoom?: number;
+      colorAttributes?: string[];
     }
   ) {
     this._callbacks = callbacks;
@@ -101,6 +115,7 @@ export class PanelBuilder {
     this._sampleData = options?.sampleData ?? [];
     this._sampleDataLabel = options?.sampleDataLabel ?? 'Load sample data...';
     this._pointSizeReferenceZoom = options?.pointSizeReferenceZoom;
+    this._colorAttributes = options?.colorAttributes ?? [];
   }
 
   /**
@@ -182,8 +197,8 @@ export class PanelBuilder {
     }
 
     // Update color scheme
-    if (this._colorSelect && typeof state.colorScheme === 'string') {
-      this._colorSelect.value = state.colorScheme;
+    if (this._colorSelect) {
+      this._colorSelect.value = colorSchemeToDomainKey(state.colorScheme);
       this._updatePercentileVisibility(state.colorScheme);
     }
 
@@ -197,6 +212,7 @@ export class PanelBuilder {
       if (state.colormap) {
         this._colorbar.setColormap(state.colormap);
       }
+      this._colorbar.setRamp(getCustomColorRamp(state.colorScheme));
       if (state.computedColorBounds) {
         this._colorbar.setRange(state.computedColorBounds.min, state.computedColorBounds.max);
       }
@@ -209,9 +225,7 @@ export class PanelBuilder {
       const bounds = this._getDataBoundsForCurrentScheme();
       this._colorRangeControl.setDataBounds(bounds);
       // Update computed bounds for mode switching
-      if (state.computedColorBounds) {
-        this._colorRangeControl.setComputedBounds(state.computedColorBounds);
-      }
+      this._colorRangeControl.setComputedBounds(state.computedColorBounds);
     }
 
     // Update percentile checkbox (legacy)
@@ -256,6 +270,36 @@ export class PanelBuilder {
         this._elevationSlider.setRange(bounds.min, bounds.max);
       } else if (this._elevationRangeAuto && this._hasKnownHeights()) {
         this._followElevationBounds(bounds);
+      }
+    }
+
+    if (this._filterRangeContainer) {
+      this._filterRangeContainer.style.display = this._hasRangeFilter(state.colorScheme)
+        ? 'block'
+        : 'none';
+    }
+
+    // Reflect external range filter changes (like share URLs)
+    if (this._filterCheckbox) {
+      const hasFilter = state.filterRange !== null;
+      if (this._filterCheckbox.checked !== hasFilter) {
+        this._filterCheckbox.checked = hasFilter;
+        if (this._filterSliderContainer) {
+          this._filterSliderContainer.style.display = hasFilter ? 'block' : 'none';
+        }
+      }
+      this._filterCheckbox.disabled = !hasFilter && !this._hasKnownFilterBounds();
+    }
+
+    // Keep range filter bounds on the current color scheme's domain
+    if (this._filterSlider && (state.pointClouds.length > 0 || this._hasKnownFilterBounds())) {
+      const bounds = this._getFilterSliderBounds();
+      this._filterSlider.setStep(getAdaptiveRangeStep(bounds));
+      this._filterSlider.setBounds(bounds.min, bounds.max);
+      if (state.filterRange) {
+        this._filterSlider.setRange(state.filterRange[0], state.filterRange[1]);
+      } else {
+        this._filterSlider.setRange(bounds.min, bounds.max);
       }
     }
 
@@ -470,19 +514,16 @@ export class PanelBuilder {
 
     const colorSelect = document.createElement('select');
     colorSelect.className = 'lidar-control-select';
-    colorSelect.innerHTML = `
-      <option value="elevation">Elevation</option>
-      <option value="intensity">Intensity</option>
-      <option value="classification">Classification</option>
-      <option value="rgb">RGB (if available)</option>
-    `;
-    colorSelect.value = typeof this._state.colorScheme === 'string' ? this._state.colorScheme : 'elevation';
-    colorSelect.addEventListener('change', () => {
-      this._callbacks.onColorSchemeChange(colorSelect.value as ColorScheme);
-      // Show/hide percentile option based on color scheme
-      this._updatePercentileVisibility(colorSelect.value);
-    });
     this._colorSelect = colorSelect;
+    this._addColorOptions(colorSelect);
+    // An attribute that isn't in colorAttributes matches no option and shows blank
+    colorSelect.value = colorSchemeToDomainKey(this._state.colorScheme);
+    colorSelect.addEventListener('change', () => {
+      const scheme = domainKeyToColorScheme(colorSelect.value);
+      this._callbacks.onColorSchemeChange(scheme);
+      // Show/hide percentile option based on color scheme
+      this._updatePercentileVisibility(scheme);
+    });
     colorGroup.appendChild(colorSelect);
     section.appendChild(colorGroup);
 
@@ -532,10 +573,37 @@ export class PanelBuilder {
     // Elevation filter (collapsible)
     section.appendChild(this._buildElevationFilter());
 
+    // Range filter on the "Color By" attribute (collapsible)
+    section.appendChild(this._buildFilterRangeControl());
+
     // Z offset control (collapsible)
     section.appendChild(this._buildZOffsetControl());
 
     return section;
+  }
+
+  /**
+   * Adds the "Color By" options: the built-in schemes, then the configured
+   * colorAttributes.
+   */
+  private _addColorOptions(select: HTMLSelectElement): void {
+    select.innerHTML = `
+      <option value="elevation">Elevation</option>
+      <option value="intensity">Intensity</option>
+      <option value="classification">Classification</option>
+      <option value="rgb">RGB (if available)</option>
+    `;
+    if (this._colorAttributes.length > 0) {
+      const group = document.createElement('optgroup');
+      group.label = 'Attributes';
+      for (const name of this._colorAttributes) {
+        const option = document.createElement('option');
+        option.value = colorSchemeToDomainKey({ type: 'gradient', attribute: name });
+        option.textContent = formatAttributeLabel(name);
+        group.appendChild(option);
+      }
+      select.appendChild(group);
+    }
   }
 
   /**
@@ -612,6 +680,109 @@ export class PanelBuilder {
       } else {
         this._elevationRangeAuto = false;
         this._callbacks.onElevationRangeChange(null);
+      }
+    });
+
+    return group;
+  }
+
+  /**
+   * Whether a color scheme gets the range filter: gradient schemes other than
+   * elevation, which the elevation filter already covers.
+   */
+  private _hasRangeFilter(colorScheme: ColorScheme): boolean {
+    return isGradientColorScheme(colorScheme) && colorScheme !== 'elevation';
+  }
+
+  /** False while a custom attribute's range is unknown, i.e. before any data has it. */
+  private _hasKnownFilterBounds(): boolean {
+    const { colorScheme, attributeDataBounds, computedColorBounds } = this._state;
+    return (
+      typeof colorScheme === 'string' || (attributeDataBounds ?? computedColorBounds) !== undefined
+    );
+  }
+
+  /**
+   * Gets the filter slider's bounds: the data range, widened to hold the set
+   * filter. The slider would otherwise clamp the filter and narrow it when moved.
+   */
+  private _getFilterSliderBounds(): { min: number; max: number } {
+    const { min, max } = this._getDataBoundsForCurrentScheme();
+    const [low, high] = this._state.filterRange ?? [min, max];
+    return { min: Math.min(min, low), max: Math.max(max, high) };
+  }
+
+  /**
+   * Builds the range filter controls (checkbox + dual slider), which exclude
+   * points outside the range for the current "Color By" attribute.
+   */
+  private _buildFilterRangeControl(): HTMLElement {
+    const group = document.createElement('div');
+    group.className = 'lidar-control-group';
+    group.style.display = this._hasRangeFilter(this._state.colorScheme) ? 'block' : 'none';
+    this._filterRangeContainer = group;
+
+    // Checkbox row
+    const labelRow = document.createElement('div');
+    labelRow.className = 'lidar-control-label-row';
+    labelRow.style.cursor = 'pointer';
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.id = 'lidar-filter-range-checkbox';
+    checkbox.checked = this._state.filterRange !== null;
+    checkbox.disabled = !checkbox.checked && !this._hasKnownFilterBounds();
+    checkbox.style.marginRight = '6px';
+    this._filterCheckbox = checkbox;
+
+    const label = document.createElement('label');
+    label.className = 'lidar-control-label';
+    label.htmlFor = 'lidar-filter-range-checkbox';
+    label.style.display = 'inline';
+    label.style.cursor = 'pointer';
+    label.textContent = 'Range Filter';
+
+    labelRow.appendChild(checkbox);
+    labelRow.appendChild(label);
+    group.appendChild(labelRow);
+
+    // Slider container (hidden until enabled)
+    const sliderContainer = document.createElement('div');
+    sliderContainer.style.display = checkbox.checked ? 'block' : 'none';
+    sliderContainer.style.marginTop = '8px';
+    this._filterSliderContainer = sliderContainer;
+
+    // The default formatter scales decimals to the step, kept in sync via setStep()
+    const bounds = this._getFilterSliderBounds();
+    this._filterSlider = new DualRangeSlider({
+      label: 'Range',
+      min: bounds.min,
+      max: bounds.max,
+      step: getAdaptiveRangeStep(bounds),
+      valueLow: this._state.filterRange?.[0] ?? bounds.min,
+      valueHigh: this._state.filterRange?.[1] ?? bounds.max,
+      onChange: (low, high) => {
+        if (checkbox.checked) {
+          this._callbacks.onFilterRangeChange([low, high]);
+        }
+      },
+    });
+
+    sliderContainer.appendChild(this._filterSlider.render());
+    group.appendChild(sliderContainer);
+
+    // Toggle visibility and filter
+    checkbox.addEventListener('change', () => {
+      sliderContainer.style.display = checkbox.checked ? 'block' : 'none';
+      if (checkbox.checked) {
+        const newBounds = this._getDataBoundsForCurrentScheme();
+        this._filterSlider?.setStep(getAdaptiveRangeStep(newBounds));
+        this._filterSlider?.setBounds(newBounds.min, newBounds.max);
+        this._filterSlider?.setRange(newBounds.min, newBounds.max);
+        // Not the slider's own values, which are rounded to its step
+        this._callbacks.onFilterRangeChange([newBounds.min, newBounds.max]);
+      } else {
+        this._callbacks.onFilterRangeChange(null);
       }
     });
 
@@ -791,7 +962,12 @@ export class PanelBuilder {
    * Gets the appropriate data bounds based on the current color scheme.
    */
   private _getDataBoundsForCurrentScheme(): { min: number; max: number } {
-    const colorScheme = typeof this._state.colorScheme === 'string' ? this._state.colorScheme : 'elevation';
+    const colorScheme = this._state.colorScheme;
+    if (typeof colorScheme !== 'string') {
+      return (
+        this._state.attributeDataBounds ?? this._state.computedColorBounds ?? { min: 0, max: 1 }
+      );
+    }
     if (colorScheme === 'intensity') {
       return this._getIntensityBounds();
     }
@@ -807,9 +983,7 @@ export class PanelBuilder {
     this._colormapGroup = group;
 
     // Set initial visibility based on current color scheme
-    const currentScheme = typeof this._state.colorScheme === 'string' ? this._state.colorScheme : 'elevation';
-    const showColormap = currentScheme === 'elevation' || currentScheme === 'intensity';
-    group.style.display = showColormap ? 'block' : 'none';
+    group.style.display = isGradientColorScheme(this._state.colorScheme) ? 'block' : 'none';
 
     const label = document.createElement('label');
     label.className = 'lidar-control-label';
@@ -848,9 +1022,7 @@ export class PanelBuilder {
     this._colorbarContainer = container;
 
     // Set initial visibility based on current color scheme
-    const currentScheme = typeof this._state.colorScheme === 'string' ? this._state.colorScheme : 'elevation';
-    const showColorbar = (currentScheme === 'elevation' || currentScheme === 'intensity') && this._state.showColorbar;
-    container.style.display = showColorbar ? 'block' : 'none';
+    container.style.display = this._showColorbar(this._state.colorScheme) ? 'block' : 'none';
 
     // Create the colorbar
     this._colorbar = new Colorbar({
@@ -858,6 +1030,7 @@ export class PanelBuilder {
       minValue: this._state.computedColorBounds?.min ?? 0,
       maxValue: this._state.computedColorBounds?.max ?? 100,
     });
+    this._colorbar.setRamp(getCustomColorRamp(this._state.colorScheme));
 
     container.appendChild(this._colorbar.render());
     return container;
@@ -872,9 +1045,7 @@ export class PanelBuilder {
     this._colorRangeContainer = container;
 
     // Set initial visibility based on current color scheme
-    const currentScheme = typeof this._state.colorScheme === 'string' ? this._state.colorScheme : 'elevation';
-    const showControl = currentScheme === 'elevation' || currentScheme === 'intensity';
-    container.style.display = showControl ? 'block' : 'none';
+    container.style.display = this._showColorRange(this._state.colorScheme) ? 'block' : 'none';
 
     // Get data bounds based on current color scheme
     const dataBounds = this._getDataBoundsForCurrentScheme();
@@ -898,12 +1069,32 @@ export class PanelBuilder {
   }
 
   /**
-   * Updates the visibility of color-related controls based on color scheme.
-   * Shows colormap/colorbar/range for elevation and intensity.
-   * Shows classification legend for classification.
+   * Whether to show the color range control: for gradient schemes, except a
+   * custom attribute whose range isn't known, which absolute mode would need.
    */
-  private _updatePercentileVisibility(colorScheme: string): void {
-    const showColorControls = colorScheme === 'elevation' || colorScheme === 'intensity';
+  private _showColorRange(colorScheme: ColorScheme): boolean {
+    return isGradientColorScheme(colorScheme) && this._hasKnownFilterBounds();
+  }
+
+  /**
+   * Whether to show the colorbar: for gradient schemes, except a custom
+   * attribute that no loaded point cloud has, which has no range to show.
+   */
+  private _showColorbar(colorScheme: ColorScheme): boolean {
+    return (
+      isGradientColorScheme(colorScheme) &&
+      this._state.showColorbar &&
+      (typeof colorScheme === 'string' || this._state.computedColorBounds !== undefined)
+    );
+  }
+
+  /**
+   * Updates the visibility of color-related controls based on color scheme.
+   * Shows colormap/colorbar/range for gradient schemes (elevation, intensity
+   * or a custom attribute). Shows classification legend for classification.
+   */
+  private _updatePercentileVisibility(colorScheme: ColorScheme): void {
+    const showColorControls = isGradientColorScheme(colorScheme);
 
     // Show/hide colormap selector
     if (this._colormapGroup) {
@@ -912,15 +1103,17 @@ export class PanelBuilder {
 
     // Show/hide colorbar
     if (this._colorbarContainer) {
-      this._colorbarContainer.style.display = showColorControls && this._state.showColorbar ? 'block' : 'none';
+      this._colorbarContainer.style.display = this._showColorbar(colorScheme) ? 'block' : 'none';
     }
 
     // Show/hide color range control and update bounds for the new scheme
     if (this._colorRangeContainer) {
-      this._colorRangeContainer.style.display = showColorControls ? 'block' : 'none';
+      this._colorRangeContainer.style.display = this._showColorRange(colorScheme)
+        ? 'block'
+        : 'none';
     }
     if (this._colorRangeControl && showColorControls) {
-      // Update data bounds when switching between elevation and intensity
+      // Update data bounds when switching between gradient domains
       const bounds = this._getDataBoundsForCurrentScheme();
       this._colorRangeControl.setDataBounds(bounds);
     }
@@ -946,8 +1139,7 @@ export class PanelBuilder {
     this._classificationLegendContainer = container;
 
     // Set initial visibility based on current color scheme
-    const currentScheme = typeof this._state.colorScheme === 'string' ? this._state.colorScheme : 'elevation';
-    container.style.display = currentScheme === 'classification' ? 'block' : 'none';
+    container.style.display = this._state.colorScheme === 'classification' ? 'block' : 'none';
 
     // Create the legend component
     this._classificationLegend = new ClassificationLegend({

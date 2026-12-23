@@ -21,6 +21,7 @@ function createState(): LidarState {
     showColorbar: true,
     usePercentile: true,
     elevationRange: null,
+    filterRange: null,
     pointBudget: 1000000,
     pickable: false,
     loading: false,
@@ -44,6 +45,7 @@ function createCallbacks(overrides: Partial<PanelBuilderCallbacks> = {}): PanelB
     onColorRangeChange: vi.fn(),
     onUsePercentileChange: vi.fn(),
     onElevationRangeChange: vi.fn(),
+    onFilterRangeChange: vi.fn(),
     onPickableChange: vi.fn(),
     onZOffsetEnabledChange: vi.fn(),
     onZOffsetChange: vi.fn(),
@@ -234,5 +236,40 @@ describe('PanelBuilder elevation filter', () => {
     read(240, 320, [270, 280]);
 
     expect(onElevationRangeChange).not.toHaveBeenCalled();
+  });
+});
+
+describe('PanelBuilder range filter', () => {
+  it('keeps a filter that extends past the data when a thumb is moved', () => {
+    const onFilterRangeChange = vi.fn();
+    const state: LidarState = { ...createState(), colorScheme: 'intensity', filterRange: [-5, 1] };
+    const builder = new PanelBuilder(createCallbacks({ onFilterRangeChange }), state);
+    const inputs = builder
+      .build()
+      .querySelector('#lidar-filter-range-checkbox')!
+      .closest('.lidar-control-group')!
+      .querySelectorAll<HTMLInputElement>('input[type="range"]');
+    builder.updateState(state);
+
+    inputs[1].value = '0.5';
+    inputs[1].dispatchEvent(new Event('input'));
+
+    expect(onFilterRangeChange).toHaveBeenLastCalledWith([-5, 0.5]);
+  });
+
+  it('hides the color range control until the attribute range is known', () => {
+    const state: LidarState = {
+      ...createState(),
+      colorScheme: { type: 'gradient', attribute: 'Amplitude' },
+    };
+    const builder = new PanelBuilder(createCallbacks(), state);
+    const group = builder
+      .build()
+      .querySelector('.percentile-range-control, input[value="absolute"]')!
+      .closest<HTMLElement>('.lidar-control-group')!;
+    expect(group.style.display).toBe('none');
+
+    builder.updateState({ ...state, attributeDataBounds: { min: 1, max: 2 } });
+    expect(group.style.display).toBe('block');
   });
 });

@@ -23,6 +23,9 @@ export {
   ColorSchemeProcessor,
   getClassificationName,
   getClassificationColor,
+  getAttributeValues,
+  isGradientColorScheme,
+  formatAttributeLabel,
   type ClassificationStyles,
 } from './lib/colorizers/ColorScheme';
 export { CLASSIFICATION_COLORS } from './lib/colorizers/classification-colors';
@@ -101,6 +104,7 @@ export type {
 export {
   clamp,
   formatNumericValue,
+  getAdaptiveRangeStep,
   generateId,
   debounce,
   throttle,

@@ -20,7 +20,29 @@ export function clamp(value: number, min: number, max: number): number {
 export function formatNumericValue(value: number, step: number): string {
   if (step === 0) return value.toString();
   const decimals = Math.max(0, -Math.floor(Math.log10(step)));
-  return value.toFixed(decimals);
+  // toFixed() throws above 100 decimals
+  return decimals > 100 ? value.toExponential(2) : value.toFixed(decimals);
+}
+
+/**
+ * Picks a slider step size scaled to a value range, so small domains get
+ * fine-grained steps and large domains don't need hundreds of steps.
+ *
+ * @param bounds - The domain the slider covers
+ * @returns A step size appropriate for that domain
+ */
+export function getAdaptiveRangeStep(bounds: { min: number; max: number }): number {
+  const range = bounds.max - bounds.min;
+  if (range > 0 && range < 0.1) {
+    return 10 ** Math.floor(Math.log10(range / 10));
+  } else if (range <= 1) {
+    return 0.01;
+  } else if (range <= 10) {
+    return 0.1;
+  } else if (range <= 1000) {
+    return 1;
+  }
+  return Math.round(range / 100);
 }
 
 /**
@@ -132,35 +154,42 @@ export function getFilename(path: string): string {
 }
 
 /**
- * Computes the percentile value of a Float32Array using the linear interpolation method.
- * Uses sampling for large arrays to improve performance.
+ * Computes the percentile value of an array using the linear interpolation method.
+ * Uses sampling for large arrays to improve performance. NaN values (no-data)
+ * are ignored.
  *
- * @param arr - The Float32Array to compute the percentile from
+ * @param arr - The values to compute the percentile from
  * @param percentile - The percentile to compute (0-100)
  * @param maxSamples - Maximum number of samples to use for large arrays (default: 100000)
- * @returns The value at the given percentile
+ * @returns The value at the given percentile, or 0 if there are no values
  */
 export function computePercentile(
-  arr: Float32Array,
+  arr: ArrayLike<number>,
   percentile: number,
   maxSamples: number = 100000
 ): number {
-  if (arr.length === 0) return 0;
-  if (arr.length === 1) return arr[0];
-
-  // Sample the array if it's too large
-  let values: number[];
-  if (arr.length > maxSamples) {
-    // Stratified sampling for better representation
-    const step = arr.length / maxSamples;
-    values = [];
-    for (let i = 0; i < maxSamples; i++) {
-      const idx = Math.floor(i * step);
-      values.push(arr[idx]);
+  // Sample the array if it's too large (stratified sampling for better
+  // representation), skipping NaN
+  const count = Math.min(arr.length, maxSamples);
+  const step = arr.length / count;
+  const values: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const value = arr[Math.floor(i * step)];
+    if (!Number.isNaN(value)) {
+      values.push(value);
     }
-  } else {
-    values = Array.from(arr);
   }
+  if (values.length === 0 && arr.length > count) {
+    // The sample may have hit only no-data; look at every value before giving up
+    let validCount = 0;
+    for (let i = 0; i < arr.length; i++) if (!Number.isNaN(arr[i])) validCount++;
+    const stride = Math.ceil(validCount / maxSamples);
+    let seen = 0;
+    for (let i = 0; i < arr.length; i++) {
+      if (!Number.isNaN(arr[i]) && seen++ % stride === 0) values.push(arr[i]);
+    }
+  }
+  if (values.length === 0) return 0;
 
   // Sort the sampled values
   values.sort((a, b) => a - b);
@@ -181,15 +210,15 @@ export function computePercentile(
 }
 
 /**
- * Computes percentile bounds (e.g., 2nd and 98th percentile) for a Float32Array.
+ * Computes percentile bounds (e.g., 2nd and 98th percentile) for an array.
  *
- * @param arr - The Float32Array to compute bounds from
+ * @param arr - The values to compute bounds from
  * @param lowerPercentile - Lower percentile (default: 2)
  * @param upperPercentile - Upper percentile (default: 98)
  * @returns Object with min and max values at the specified percentiles
  */
 export function computePercentileBounds(
-  arr: Float32Array,
+  arr: ArrayLike<number>,
   lowerPercentile: number = 2,
   upperPercentile: number = 98
 ): { min: number; max: number } {

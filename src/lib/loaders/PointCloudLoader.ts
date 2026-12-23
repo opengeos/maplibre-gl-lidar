@@ -1,12 +1,13 @@
-import { Copc, Hierarchy, Getter, Las } from 'copc';
 import type { Copc as CopcType } from 'copc';
+import { Copc, Getter, Hierarchy, Las } from 'copc';
 import type { LazPerf } from 'laz-perf';
 import { getLazPerf } from './laz-perf';
 import { load } from '@loaders.gl/core';
 import { LAZRsLoader } from '@loaders.gl/las';
 import proj4 from 'proj4';
-import type { PointCloudData, ExtraPointAttributes, AttributeArray, PointNodeRange } from './types';
+import type { AttributeArray, ExtraPointAttributes, PointCloudData, PointNodeRange } from './types';
 import type { PointCloudBounds } from '../core/types';
+import { getExtraBytesArrayType, withNoData } from './extra-attributes';
 
 /**
  * Configuration for attribute storage types
@@ -52,6 +53,38 @@ const CORE_DIMENSIONS = new Set([
   'Classification',
   'Red', 'Green', 'Blue',
 ]);
+
+/**
+ * Gets the extent of a LAS view's X, Y and Z values, or undefined if it has no points.
+ */
+function getPointExtent(view: ReturnType<typeof Las.View.create>): { min: number[]; max: number[] } | undefined {
+  if (view.pointCount === 0) return undefined;
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  ['X', 'Y', 'Z'].forEach((name, axis) => {
+    const getter = view.getter(name);
+    for (let i = 0; i < view.pointCount; i++) {
+      const value = getter(i);
+      if (value < min[axis]) min[axis] = value;
+      if (value > max[axis]) max[axis] = value;
+    }
+  });
+  return { min, max };
+}
+
+/**
+ * Throws if bounds are not in valid WGS84 range, as when a file in a projected
+ * coordinate system has no usable CRS.
+ */
+function assertWgs84Bounds({ minX, minY, maxX, maxY }: PointCloudBounds): void {
+  if (Math.abs(minY) > 90 || Math.abs(maxY) > 90 || Math.abs(minX) > 180 || Math.abs(maxX) > 180) {
+    throw new Error(
+      'Point cloud coordinates are not in WGS84 (latitude/longitude) format. ' +
+      'The file appears to use a projected coordinate system but no valid projection information was found. ' +
+      'Please ensure the LAS file contains proper CRS metadata (WKT in VLR records).'
+    );
+  }
+}
 
 /**
  * Creates a typed array of the appropriate type for an attribute
@@ -253,16 +286,21 @@ export class PointCloudLoader {
           `(2) Use a CORS proxy, or (3) Host the file on a CORS-enabled server.`
         );
       }
-      // Check if this is an error that requires fallback to loaders.gl:
-      // - "Invalid version" - LAS version not supported by copc.js (only 1.2 and 1.4)
-      // - "COPC info VLR is required" - Regular LAS file, not COPC format
+
       if (error instanceof Error && (
-        error.message.includes('Invalid version') ||
-        error.message.includes('COPC info VLR is required')
+          error.message.includes('Invalid version') ||
+          error.message.includes('COPC info VLR is required')
       )) {
-        console.warn('copc.js cannot load this file, falling back to loaders.gl:', error.message);
-        this._reportProgress(10, 'Using alternative decoder...');
-        return await this._loadUrlWithLoadersGL(url);
+        this._reportProgress(15, 'Downloading file...');
+        await this._yieldToUI();
+
+        // Fetch the file
+        const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error(`Failed to fetch: ${response.status} ${response.statusText}`);
+        }
+        const buffer = await response.arrayBuffer();
+        return await this._loadNonCopcFromBuffer(error, buffer, lazPerf);
       }
       throw error;
     }
@@ -305,30 +343,7 @@ export class PointCloudLoader {
 
       return await this._processCopcData(getter, copc, hierarchy, lazPerf);
     } catch (error) {
-      // Check if this is an error that requires fallback:
-      // - "Invalid version" - LAS version not supported by copc.js (only 1.2 and 1.4)
-      // - "COPC info VLR is required" - Regular LAS file, not COPC format
-      if (error instanceof Error) {
-        if (error.message.includes('COPC info VLR is required')) {
-          // Regular LAS 1.2/1.4 file - try loading with Las module from copc.js
-          console.warn('Not a COPC file, trying to load as regular LAS:', error.message);
-          this._reportProgress(15, 'Loading as regular LAS file...');
-          try {
-            return await this._loadRegularLasFromBuffer(buffer, lazPerf);
-          } catch (lasError) {
-            // If Las module also fails, try loaders.gl
-            console.warn('Las module failed, falling back to loaders.gl:', lasError);
-            return await this._loadWithLoadersGL(buffer);
-          }
-        }
-        if (error.message.includes('Invalid version')) {
-          // LAS 1.0/1.1/1.3 - use loaders.gl
-          console.warn('copc.js does not support this LAS version, falling back to loaders.gl:', error.message);
-          this._reportProgress(15, 'Using alternative decoder...');
-          return await this._loadWithLoadersGL(buffer);
-        }
-      }
-      throw error;
+      return await this._loadNonCopcFromBuffer(error, buffer, lazPerf);
     }
   }
 
@@ -367,16 +382,19 @@ export class PointCloudLoader {
     let verticalUnitFactor = 1.0;
     let wkt: string | undefined;
 
-    // Try to get WKT from VLRs
+    // Try to get WKT and Extra Bytes definitions from VLRs.
     const getter = createBufferGetter(buffer);
+    let extraBytes: Las.ExtraBytes[] = [];
     try {
       const vlrs = await Las.Vlr.walk(getter, header);
-      for (const vlr of vlrs) {
-        if (vlr.userId === 'LASF_Projection' && vlr.recordId === 2112) {
-          const vlrData = await Las.Vlr.fetch(getter, vlr);
-          wkt = new TextDecoder().decode(vlrData).replace(/\0/g, '');
-          break;
-        }
+      const wktVlr = Las.Vlr.find(vlrs, 'LASF_Projection', 2112);
+      if (wktVlr) {
+        const vlrData = await Las.Vlr.fetch(getter, wktVlr);
+        wkt = new TextDecoder().decode(vlrData).replace(/\0/g, '');
+      }
+      const extraBytesVlr = Las.Vlr.find(vlrs, 'LASF_Spec', 4);
+      if (extraBytesVlr) {
+        extraBytes = Las.ExtraBytes.parse(await Las.Vlr.fetch(getter, extraBytesVlr));
       }
     } catch (e) {
       console.warn('Failed to read VLRs:', e);
@@ -397,35 +415,38 @@ export class PointCloudLoader {
     // Create view for reading point data
     const pointFormat = header.pointDataRecordFormat & 0x7F; // Mask off compression bit
 
-    // Create view - it needs header info and the point data buffer
-    const view = Las.View.create(pointData, header);
+    // Create view - it needs header info and the point data buffer, plus the
+    // Extra Bytes definitions
+    const view = Las.View.create(pointData, header, extraBytes);
 
-    // Calculate bounds
+    // Calculate bounds from the points, since some files have wrong header bounds
+    const extent = getPointExtent(view) ?? header;
     let bounds: PointCloudBounds;
     let coordinateOrigin: [number, number, number];
 
     if (needsTransform && transformer) {
-      const [minLng, minLat] = transformer([header.min[0], header.min[1]]);
-      const [maxLng, maxLat] = transformer([header.max[0], header.max[1]]);
+      const [minLng, minLat] = transformer([extent.min[0], extent.min[1]]);
+      const [maxLng, maxLat] = transformer([extent.max[0], extent.max[1]]);
 
       bounds = {
         minX: Math.min(minLng, maxLng),
         minY: Math.min(minLat, maxLat),
-        minZ: header.min[2] * verticalUnitFactor,
+        minZ: extent.min[2] * verticalUnitFactor,
         maxX: Math.max(minLng, maxLng),
         maxY: Math.max(minLat, maxLat),
-        maxZ: header.max[2] * verticalUnitFactor,
+        maxZ: extent.max[2] * verticalUnitFactor,
       };
     } else {
       bounds = {
-        minX: header.min[0],
-        minY: header.min[1],
-        minZ: header.min[2],
-        maxX: header.max[0],
-        maxY: header.max[1],
-        maxZ: header.max[2],
+        minX: extent.min[0],
+        minY: extent.min[1],
+        minZ: extent.min[2],
+        maxX: extent.max[0],
+        maxY: extent.max[1],
+        maxZ: extent.max[2],
       };
     }
+    assertWgs84Bounds(bounds);
 
     coordinateOrigin = [
       (bounds.minX + bounds.maxX) / 2,
@@ -461,6 +482,27 @@ export class PointCloudLoader {
     const greenGetter = hasColor ? view.getter('Green') : null;
     const blueGetter = hasColor ? view.getter('Blue') : null;
 
+    // LAS colors are 16-bit, but some files store 8-bit values
+    let colorShift = 0;
+    if (redGetter && greenGetter && blueGetter) {
+      for (let i = 0; i < totalPoints && colorShift === 0; i++) {
+        if (redGetter(i) > 255 || greenGetter(i) > 255 || blueGetter(i) > 255) colorShift = 8;
+      }
+    }
+
+    // Extra attributes
+    const extraAttributes: ExtraPointAttributes = {};
+    const extraGetters: Map<string, (index: number) => number> = new Map();
+    for (const dimName of Object.keys(view.dimensions || {})) {
+      if (!CORE_DIMENSIONS.has(dimName)) {
+        const config = DIMENSION_CONFIGS[dimName] || {
+          arrayType: getExtraBytesArrayType(extraBytes, dimName),
+        };
+        extraAttributes[dimName] = createAttributeArray(config.arrayType, totalPoints);
+        extraGetters.set(dimName, withNoData(view.getter(dimName), extraBytes, dimName));
+      }
+    }
+
     this._reportProgress(70, 'Processing point coordinates...');
     await this._yieldToUI();
 
@@ -485,10 +527,14 @@ export class PointCloudLoader {
       classifications[i] = classGetter(i);
 
       if (hasColor && colors && redGetter && greenGetter && blueGetter) {
-        colors[i * 4] = redGetter(i) >> 8;
-        colors[i * 4 + 1] = greenGetter(i) >> 8;
-        colors[i * 4 + 2] = blueGetter(i) >> 8;
+        colors[i * 4] = redGetter(i) >> colorShift;
+        colors[i * 4 + 1] = greenGetter(i) >> colorShift;
+        colors[i * 4 + 2] = blueGetter(i) >> colorShift;
         colors[i * 4 + 3] = 255;
+      }
+
+      for (const [dimName, extraGetter] of extraGetters) {
+        extraAttributes[dimName][i] = extraGetter(i);
       }
 
       // Yield periodically
@@ -506,6 +552,7 @@ export class PointCloudLoader {
       intensities,
       classifications,
       colors,
+      extraAttributes: Object.keys(extraAttributes).length > 0 ? extraAttributes : undefined,
       pointCount: totalPoints,
       bounds,
       hasRGB: hasColor,
@@ -624,14 +671,7 @@ export class PointCloudLoader {
       maxZ = Math.max(maxZ, zScaled);
     }
 
-    // Validate that bounds are in valid WGS84 range
-    if (Math.abs(minY) > 90 || Math.abs(maxY) > 90 || Math.abs(minX) > 180 || Math.abs(maxX) > 180) {
-      throw new Error(
-        'Point cloud coordinates are not in WGS84 (latitude/longitude) format. ' +
-        'The file appears to use a projected coordinate system but no valid projection information was found. ' +
-        'Please ensure the LAS file contains proper CRS metadata (WKT in VLR records).'
-      );
-    }
+    assertWgs84Bounds({ minX, minY, minZ, maxX, maxY, maxZ });
 
     const bounds: PointCloudBounds = { minX, minY, minZ, maxX, maxY, maxZ };
     const coordinateOrigin: [number, number, number] = [
@@ -733,20 +773,34 @@ export class PointCloudLoader {
   }
 
   /**
-   * Loads a point cloud from URL using loaders.gl (fallback for unsupported LAS versions).
+   * Loads a file that copc.js could not open as COPC, choosing a reader from
+   * the error it gave. Rethrows errors that no other reader can handle.
    */
-  private async _loadUrlWithLoadersGL(url: string): Promise<PointCloudData> {
-    this._reportProgress(15, 'Downloading file...');
-    await this._yieldToUI();
-
-    // Fetch the file
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`Failed to fetch: ${response.status} ${response.statusText}`);
+  private async _loadNonCopcFromBuffer(error: unknown, buffer: ArrayBuffer, lazPerf: LazPerf): Promise<PointCloudData> {
+    // Check if this is an error that requires fallback:
+    // - "Invalid version" - LAS version not supported by copc.js (only 1.2 and 1.4)
+    // - "COPC info VLR is required" - Regular LAS file, not COPC format
+    if (error instanceof Error) {
+      if (error.message.includes('COPC info VLR is required')) {
+        // Regular LAS 1.2/1.4 file - try loading with Las module from copc.js
+        console.warn('Not a COPC file, trying to load as regular LAS:', error.message);
+        this._reportProgress(15, 'Loading as regular LAS file...');
+        try {
+          return await this._loadRegularLasFromBuffer(buffer, lazPerf);
+        } catch (lasError) {
+          // If Las module also fails, try loaders.gl
+          console.warn('Las module failed, falling back to loaders.gl:', lasError);
+          return await this._loadWithLoadersGL(buffer);
+        }
+      }
+      if (error.message.includes('Invalid version')) {
+        // LAS 1.0/1.1/1.3 - use loaders.gl
+        console.warn('copc.js does not support this LAS version, falling back to loaders.gl:', error.message);
+        this._reportProgress(15, 'Using alternative decoder...');
+        return await this._loadWithLoadersGL(buffer);
+      }
     }
-    const buffer = await response.arrayBuffer();
-
-    return await this._loadWithLoadersGL(buffer);
+    throw error;
   }
 
   /**
@@ -916,7 +970,9 @@ export class PointCloudLoader {
             if (!CORE_DIMENSIONS.has(dimName)) {
               availableDimensions.add(dimName);
               // Allocate array for this dimension
-              const config = DIMENSION_CONFIGS[dimName] || { arrayType: 'float32' };
+              const config = DIMENSION_CONFIGS[dimName] || {
+                arrayType: getExtraBytesArrayType(copc.eb, dimName),
+              };
               extraAttributes[dimName] = createAttributeArray(config.arrayType, totalPoints);
             }
           }
@@ -939,7 +995,7 @@ export class PointCloudLoader {
           try {
             const getter = view.getter(dimName);
             if (getter) {
-              extraGetters.set(dimName, getter);
+              extraGetters.set(dimName, withNoData(getter, copc.eb, dimName));
             }
           } catch {
             // Dimension not available in this node, skip

@@ -490,6 +490,24 @@ describe('LidarControl tile sets', () => {
     expect(layers.size).toBe(0);
   });
 
+  it('emits statechange when a tile changes the attribute range', async () => {
+    const onPoints = vi.spyOn(CopcStreamingLoader.prototype, 'setOnPointsLoaded');
+    const { control } = setupControl(15);
+    control.setColorScheme({ type: 'gradient', attribute: 'Amplitude' });
+    await control.loadPointCloudTileSet(LIST);
+    await new Promise((r) => setTimeout(r, 0));
+    const emitted = vi.fn();
+    control.on('statechange', ({ state }) => emitted(state.attributeDataBounds));
+
+    const data = { ...cloud([0, 1]), extraAttributes: { Amplitude: Float32Array.of(10, 20) } };
+    onPoints.mock.calls[0][0](data);
+    expect(emitted).toHaveBeenLastCalledWith({ min: 10, max: 20 });
+
+    emitted.mockClear();
+    onPoints.mock.calls[0][0](data);
+    expect(emitted).not.toHaveBeenCalled();
+  });
+
   it('closes tile sets when all point clouds are unloaded', async () => {
     const { control, destroy, layers } = setupControl(15);
     const info = await control.loadPointCloudTileSet(LIST);

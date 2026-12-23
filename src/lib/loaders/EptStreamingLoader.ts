@@ -18,6 +18,7 @@ import type {
 } from './ept-types';
 import type { PointCloudData, ExtraPointAttributes, AttributeArray, PointNodeRange } from './types';
 import type { PointCloudBounds } from '../core/types';
+import { getExtraArrayType } from './extra-attributes';
 
 /**
  * Configuration for attribute storage types
@@ -1148,7 +1149,9 @@ export class EptStreamingLoader {
         const dimName = parsed.dimension.name;
         if (!CORE_DIMENSIONS.has(dimName)) {
           this._availableDimensions.add(dimName);
-          const config = DIMENSION_CONFIGS[dimName] || { arrayType: 'float32' };
+          const config = DIMENSION_CONFIGS[dimName] || {
+            arrayType: getExtraArrayType(parsed.dimension),
+          };
           this._extraAttributes[dimName] = createAttributeArray(
             config.arrayType,
             this._options.pointBudget

@@ -18,6 +18,7 @@ import type {
 } from './streaming-types';
 import type { PointCloudData, ExtraPointAttributes, AttributeArray, PointNodeRange } from './types';
 import type { PointCloudBounds } from '../core/types';
+import { getExtraBytesArrayType, withNoData } from './extra-attributes';
 
 /**
  * Source type for streaming loader - can be URL, File, or ArrayBuffer
@@ -1096,7 +1097,9 @@ export class CopcStreamingLoader {
         for (const dimName of allDimensions) {
           if (!CORE_DIMENSIONS.has(dimName)) {
             this._availableDimensions.add(dimName);
-            const config = DIMENSION_CONFIGS[dimName] || { arrayType: 'float32' };
+            const config = DIMENSION_CONFIGS[dimName] || {
+              arrayType: getExtraBytesArrayType(this._copc!.eb, dimName),
+            };
             this._extraAttributes[dimName] = createAttributeArray(
               config.arrayType,
               this._options.pointBudget
@@ -1163,7 +1166,7 @@ export class CopcStreamingLoader {
       try {
         const getter = view.getter(dimName);
         if (getter) {
-          extraGetters.set(dimName, getter);
+          extraGetters.set(dimName, withNoData(getter, this._copc!.eb, dimName));
         }
       } catch {
         // Dimension not available in this node
