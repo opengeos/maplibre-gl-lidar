@@ -22,11 +22,12 @@ const VLR_LENGTH = 54 + 192;
 const HEIGHTS = Array.from({ length: 20 }, (_, i) => i * 10);
 
 /** Builds an uncompressed LAS file with one uint16 Extra Bytes attribute, "Height". */
-function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as number | undefined, rgb = undefined as number[] | undefined } = {}): ArrayBuffer {
+function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as number | undefined, rgb = undefined as number[] | undefined, waveform = false, trailingBytes = 0 } = {}): ArrayBuffer {
   const dataOffset = HEADER_LENGTH + VLR_LENGTH;
-  const baseLength = rgb ? 26 : 20; // Point format 2 or 0
+  // Point format 4 (format 1 plus a wave packet), 2 or 0
+  const baseLength = waveform ? 28 + 29 : rgb ? 26 : 20;
   const pointLength = baseLength + 2;
-  const buffer = new ArrayBuffer(dataOffset + HEIGHTS.length * pointLength);
+  const buffer = new ArrayBuffer(dataOffset + HEIGHTS.length * pointLength + trailingBytes);
   const view = new DataView(buffer);
   const text = (offset: number, value: string) =>
     new Uint8Array(buffer).set(new TextEncoder().encode(value), offset);
@@ -37,7 +38,7 @@ function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as numb
   view.setUint16(94, HEADER_LENGTH, true);
   view.setUint32(96, dataOffset, true);
   view.setUint32(100, 1, true);
-  view.setUint8(104, rgb ? 2 : 0);
+  view.setUint8(104, waveform ? 4 : rgb ? 2 : 0);
   view.setUint16(105, pointLength, true);
   view.setUint32(107, HEIGHTS.length, true);
   for (let axis = 0; axis < 3; axis++) view.setFloat64(131 + axis * 8, 0.01, true);
@@ -126,8 +127,34 @@ describe('loading a regular LAS file from a URL', () => {
     await expect(new PointCloudLoader().load(LAS_URL)).rejects.toThrow('not in WGS84');
   });
 
-  it('falls back to loaders.gl for unsupported LAS versions', async () => {
-    serve(buildLas({ minorVersion: 3 }));
+  it.each([0, 1, 3])('reads LAS 1.%i the same as LAS 1.2', async (minorVersion) => {
+    const file = buildLas({ minorVersion, noData: 30, rgb: [65280, 128, 0] });
+    const original = file.slice(0);
+    serve(file);
+    const fromUrl = await new PointCloudLoader().load(LAS_URL);
+    const fromBuffer = await new PointCloudLoader().load(file);
+    const expected = await new PointCloudLoader().load(buildLas({ noData: 30, rgb: [65280, 128, 0] }));
+
+    expect(expected.extraAttributes!.Height[1]).toBe(10);
+    expect(fromUrl).toEqual(expected);
+    expect(fromBuffer).toEqual(expected);
+    expect(file).toEqual(original);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('reads attributes stored after wave packets, with waveform data after the points', async () => {
+    serve(buildLas({ minorVersion: 3, waveform: true, trailingBytes: 7 }));
+    const data = await new PointCloudLoader().load(LAS_URL);
+
+    expect(Array.from(data.extraAttributes!.Height)).toEqual(HEIGHTS);
+    expect(Object.keys(data.extraAttributes!)).not.toContain('');
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('falls back to loaders.gl for compressed wave packets', async () => {
+    const file = buildLas({ minorVersion: 3, waveform: true });
+    new Uint8Array(file)[104] |= 0x80; // LASzip marker
+    serve(file);
     vi.mocked(load).mockResolvedValue({
       attributes: { POSITION: { value: new Float32Array([10, 20, 0]) } },
     } as never);
