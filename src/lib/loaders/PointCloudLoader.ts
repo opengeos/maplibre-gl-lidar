@@ -507,7 +507,9 @@ export class PointCloudLoader {
     const extraAttributes: ExtraPointAttributes = {};
     const extraGetters: Map<string, (index: number) => number> = new Map();
     for (const dimName of Object.keys(view.dimensions || {})) {
-      if (plainClassification && CLASSIFICATION_FLAGS.has(dimName)) continue;
+      // Skip flags read from a byte that has none, but keep stored attributes with those names
+      const isStored = extraBytes.some((eb) => eb.name === dimName);
+      if (plainClassification && CLASSIFICATION_FLAGS.has(dimName) && !isStored) continue;
       if (!CORE_DIMENSIONS.has(dimName)) {
         const config = DIMENSION_CONFIGS[dimName] || {
           arrayType: getExtraBytesArrayType(extraBytes, dimName),

@@ -21,8 +21,8 @@ const HEADER_LENGTH = 227;
 const VLR_LENGTH = 54 + 192;
 const HEIGHTS = Array.from({ length: 20 }, (_, i) => i * 10);
 
-/** Builds an uncompressed LAS file with one uint16 Extra Bytes attribute, "Height". */
-function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as number | undefined, rgb = undefined as number[] | undefined, waveform = false, trailingBytes = 0, classification = 0 } = {}): ArrayBuffer {
+/** Builds an uncompressed LAS file with one uint16 Extra Bytes attribute, "Height" by default. */
+function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as number | undefined, rgb = undefined as number[] | undefined, waveform = false, trailingBytes = 0, classification = 0, attribute = 'Height' } = {}): ArrayBuffer {
   const dataOffset = HEADER_LENGTH + VLR_LENGTH;
   // Point format 4 (format 1 plus a wave packet), 2 or 0
   const baseLength = waveform ? 28 + 29 : rgb ? 26 : 20;
@@ -48,7 +48,7 @@ function buildLas({ minorVersion = 2, x = 10, y = 20, noData = undefined as numb
   view.setUint16(HEADER_LENGTH + 18, 4, true);
   view.setUint16(HEADER_LENGTH + 20, 192, true);
   view.setUint8(HEADER_LENGTH + 54 + 2, 3); // uint16
-  text(HEADER_LENGTH + 54 + 4, 'Height');
+  text(HEADER_LENGTH + 54 + 4, attribute);
   if (noData !== undefined) {
     view.setUint8(HEADER_LENGTH + 54 + 3, 1); // has no-data
     view.setBigUint64(HEADER_LENGTH + 54 + 40, BigInt(noData), true);
@@ -154,6 +154,13 @@ describe('loading a regular LAS file from a URL', () => {
     expect(flagged.classifications[0]).toBe(2);
     expect(flagged.extraAttributes!.Synthetic[0]).toBe(1);
     expect(load).not.toHaveBeenCalled();
+  });
+
+  it('keeps a LAS 1.0 attribute that is named like a classification flag', async () => {
+    const data = await new PointCloudLoader().load(buildLas({ minorVersion: 0, attribute: 'Overlap' }));
+
+    expect(data.extraAttributes!.Overlap[1]).toBe(10);
+    expect(data.extraAttributes).not.toHaveProperty('Synthetic');
   });
 
   it('reads attributes stored after wave packets, with waveform data after the points', async () => {
