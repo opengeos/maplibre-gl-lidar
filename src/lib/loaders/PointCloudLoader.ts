@@ -8,6 +8,12 @@ import proj4 from 'proj4';
 import type { AttributeArray, ExtraPointAttributes, PointCloudData, PointNodeRange } from './types';
 import type { PointCloudBounds } from '../core/types';
 import { getExtraBytesArrayType, withNoData } from './extra-attributes';
+import {
+  CLASSIFICATION_FLAGS,
+  LEGACY_CLASSIFICATION_OFFSET,
+  parseLasHeader,
+  toSupportedLasVersion,
+} from './las-compat';
 
 /**
  * Configuration for attribute storage types
@@ -260,7 +266,7 @@ export class PointCloudLoader {
 
   /**
    * Loads a COPC file from a URL using the copc.js library.
-   * Falls back to loaders.gl for unsupported LAS versions (e.g., 1.3).
+   * Falls back to the regular LAS readers for files that are not COPC.
    */
   private async _loadCopcFromUrl(url: string): Promise<PointCloudData> {
     this._reportProgress(5, 'Initializing decoder...');
@@ -316,7 +322,7 @@ export class PointCloudLoader {
 
   /**
    * Loads a COPC file from an ArrayBuffer using the copc.js library.
-   * Falls back to loaders.gl for unsupported LAS versions (e.g., 1.3).
+   * Falls back to the regular LAS readers for files that are not COPC.
    */
   private async _loadCopcFromBuffer(buffer: ArrayBuffer): Promise<PointCloudData> {
     this._reportProgress(10, 'Initializing decoder...');
@@ -348,7 +354,7 @@ export class PointCloudLoader {
   }
 
   /**
-   * Loads a regular LAS 1.2/1.4 file using copc.js Las module.
+   * Loads a regular LAS/LAZ 1.0 to 1.4 file using copc.js Las module.
    */
   private async _loadRegularLasFromBuffer(buffer: ArrayBuffer, lazPerf: LazPerf): Promise<PointCloudData> {
     this._reportProgress(20, 'Parsing LAS header...');
@@ -357,7 +363,7 @@ export class PointCloudLoader {
     const uint8 = new Uint8Array(buffer);
 
     // Parse header
-    const header = Las.Header.parse(uint8);
+    const { header, skippedFields, plainClassification } = parseLasHeader(uint8);
 
     // Check if file is compressed (LAZ)
     const isCompressed = isLazCompressed(uint8, header.generatingSoftware);
@@ -365,12 +371,17 @@ export class PointCloudLoader {
     let pointData: Uint8Array;
 
     if (isCompressed) {
+      if (skippedFields.length > 0) {
+        throw new Error('laz-perf cannot decompress point formats with wave packets');
+      }
       this._reportProgress(30, 'Decompressing LAZ data...');
       await this._yieldToUI();
-      pointData = await Las.PointData.decompressFile(uint8, lazPerf);
+      pointData = await Las.PointData.decompressFile(toSupportedLasVersion(uint8), lazPerf);
     } else {
-      // For uncompressed LAS, extract point data directly
-      pointData = uint8.slice(header.pointDataOffset);
+      // For uncompressed LAS, extract point data directly. Waveform data or
+      // extended VLRs may follow it.
+      const pointDataEnd = header.pointDataOffset + header.pointCount * header.pointDataRecordLength;
+      pointData = uint8.slice(header.pointDataOffset, pointDataEnd);
     }
 
     this._reportProgress(50, 'Processing points...');
@@ -417,7 +428,7 @@ export class PointCloudLoader {
 
     // Create view - it needs header info and the point data buffer, plus the
     // Extra Bytes definitions
-    const view = Las.View.create(pointData, header, extraBytes);
+    const view = Las.View.create(pointData, header, [...skippedFields, ...extraBytes]);
 
     // Calculate bounds from the points, since some files have wrong header bounds
     const extent = getPointExtent(view) ?? header;
@@ -477,7 +488,9 @@ export class PointCloudLoader {
     const yGetter = view.getter('Y');
     const zGetter = view.getter('Z');
     const intensityGetter = view.getter('Intensity');
-    const classGetter = view.getter('Classification');
+    const classGetter = plainClassification
+      ? (i: number) => pointData[i * header.pointDataRecordLength + LEGACY_CLASSIFICATION_OFFSET]
+      : view.getter('Classification');
     const redGetter = hasColor ? view.getter('Red') : null;
     const greenGetter = hasColor ? view.getter('Green') : null;
     const blueGetter = hasColor ? view.getter('Blue') : null;
@@ -494,6 +507,9 @@ export class PointCloudLoader {
     const extraAttributes: ExtraPointAttributes = {};
     const extraGetters: Map<string, (index: number) => number> = new Map();
     for (const dimName of Object.keys(view.dimensions || {})) {
+      // Skip flags read from a byte that has none, but keep stored attributes with those names
+      const isStored = extraBytes.some((eb) => eb.name === dimName);
+      if (plainClassification && CLASSIFICATION_FLAGS.has(dimName) && !isStored) continue;
       if (!CORE_DIMENSIONS.has(dimName)) {
         const config = DIMENSION_CONFIGS[dimName] || {
           arrayType: getExtraBytesArrayType(extraBytes, dimName),
@@ -565,7 +581,8 @@ export class PointCloudLoader {
   }
 
   /**
-   * Loads a point cloud using loaders.gl (fallback for LAS 1.0/1.1/1.3).
+   * Loads a point cloud using loaders.gl (fallback for files copc.js cannot read,
+   * such as LAZ with wave packets). Does not read extra attributes.
    */
   private async _loadWithLoadersGL(buffer: ArrayBuffer): Promise<PointCloudData> {
     this._reportProgress(20, 'Parsing point cloud data...');
@@ -777,26 +794,19 @@ export class PointCloudLoader {
    * the error it gave. Rethrows errors that no other reader can handle.
    */
   private async _loadNonCopcFromBuffer(error: unknown, buffer: ArrayBuffer, lazPerf: LazPerf): Promise<PointCloudData> {
-    // Check if this is an error that requires fallback:
-    // - "Invalid version" - LAS version not supported by copc.js (only 1.2 and 1.4)
+    // - "Invalid version" - LAS 1.0, 1.1 or 1.3, which COPC files never use
     // - "COPC info VLR is required" - Regular LAS file, not COPC format
-    if (error instanceof Error) {
-      if (error.message.includes('COPC info VLR is required')) {
-        // Regular LAS 1.2/1.4 file - try loading with Las module from copc.js
-        console.warn('Not a COPC file, trying to load as regular LAS:', error.message);
-        this._reportProgress(15, 'Loading as regular LAS file...');
-        try {
-          return await this._loadRegularLasFromBuffer(buffer, lazPerf);
-        } catch (lasError) {
-          // If Las module also fails, try loaders.gl
-          console.warn('Las module failed, falling back to loaders.gl:', lasError);
-          return await this._loadWithLoadersGL(buffer);
-        }
-      }
-      if (error.message.includes('Invalid version')) {
-        // LAS 1.0/1.1/1.3 - use loaders.gl
-        console.warn('copc.js does not support this LAS version, falling back to loaders.gl:', error.message);
-        this._reportProgress(15, 'Using alternative decoder...');
+    if (
+      error instanceof Error &&
+      (error.message.includes('COPC info VLR is required') || error.message.includes('Invalid version'))
+    ) {
+      console.warn('Not a COPC file, trying to load as regular LAS:', error.message);
+      this._reportProgress(15, 'Loading as regular LAS file...');
+      try {
+        return await this._loadRegularLasFromBuffer(buffer, lazPerf);
+      } catch (lasError) {
+        // If Las module also fails, try loaders.gl
+        console.warn('Las module failed, falling back to loaders.gl:', lasError);
         return await this._loadWithLoadersGL(buffer);
       }
     }

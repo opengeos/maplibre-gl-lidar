@@ -721,7 +721,7 @@ console.log(`Loaded ${data.pointCount} points`);
 - COPC (Cloud Optimized Point Cloud) - with dynamic streaming support
 - EPT (Entwine Point Tile) - viewport-based streaming from HTTP servers
 
-**Note:** LAS 1.2 and 1.4 are loaded using copc.js for optimal performance. LAS 1.0, 1.1, and 1.3 files automatically fall back to @loaders.gl/las.
+**Note:** All LAS versions are loaded using copc.js. Files it cannot read, such as LAZ files with waveform point formats, automatically fall back to @loaders.gl/las, which does not provide extra attributes.
 
 ## Framework Integration
 
@@ -812,8 +812,8 @@ docker run -p 8080:80 maplibre-gl-lidar
 ## Dependencies
 
 - [deck.gl](https://deck.gl/) - WebGL visualization layers
-- [copc.js](https://github.com/connormanning/copc.js) - COPC/LAS/LAZ parsing (LAS 1.2/1.4)
-- [@loaders.gl/las](https://loaders.gl/modules/las/docs) - LAS parsing fallback (LAS 1.0/1.1/1.3)
+- [copc.js](https://github.com/connormanning/copc.js) - COPC/LAS/LAZ parsing
+- [@loaders.gl/las](https://loaders.gl/modules/las/docs) - EPT LAZ parsing and LAS/LAZ fallback
 - [laz-perf](https://github.com/hobu/laz-perf) - LAZ decompression
 - [proj4](http://proj4js.org/) - Coordinate transformation
 - [maplibre-gl](https://maplibre.org/) - Map rendering
