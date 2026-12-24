@@ -1391,7 +1391,11 @@ export class EptStreamingLoader {
   private _performLayerUpdate(): void {
     if (this._onPointsLoaded) {
       const data = this.getLoadedPointCloudData();
-      this._onPointsLoaded(data);
+      try {
+        this._onPointsLoaded(data);
+      } catch (error) {
+        console.error('EPT points loaded callback failed:', error);
+      }
     }
   }
 
@@ -1523,7 +1527,8 @@ export class EptStreamingLoader {
   }
 
   /**
-   * Emits an event to all registered handlers.
+   * Emits an event to all registered handlers. A handler that throws is logged, so that it
+   * can't interrupt loading.
    *
    * @param event - Event type
    * @param data - Event data
@@ -1535,9 +1540,13 @@ export class EptStreamingLoader {
     const handlers = this._eventHandlers.get(event);
     if (handlers) {
       for (const handler of handlers) {
-        // Cast EptCachedNode to unknown first to satisfy the handler type
-        // (handlers don't use COPC-specific fields like pointDataOffset)
-        handler(event, data as Parameters<StreamingLoaderEventHandler>[1]);
+        try {
+          // Cast EptCachedNode to unknown first to satisfy the handler type
+          // (handlers don't use COPC-specific fields like pointDataOffset)
+          handler(event, data as Parameters<StreamingLoaderEventHandler>[1]);
+        } catch (error) {
+          console.error(`EPT ${event} handler failed:`, error);
+        }
       }
     }
   }
