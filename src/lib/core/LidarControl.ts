@@ -2117,9 +2117,14 @@ export class LidarControl implements IControl {
         this._pendingEvictions.delete(datasetId);
         return;
       }
-      if (!loader.evictLoadedNodesOutsideViewport(viewport)) {
-        setTimeout(poll, 200);
-        return;
+      try {
+        if (!loader.evictLoadedNodesOutsideViewport(viewport)) {
+          setTimeout(poll, 200);
+          return;
+        }
+      } catch (err) {
+        // An event listener may throw; the rerun must still happen.
+        console.warn('Failed to evict nodes outside the viewport:', err);
       }
       this._pendingEvictions.delete(datasetId);
       rerun();

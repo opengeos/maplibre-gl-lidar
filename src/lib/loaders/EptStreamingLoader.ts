@@ -1084,8 +1084,8 @@ export class EptStreamingLoader {
       this._nodeFetchControllers.delete(node);
       this._activeRequests--;
       if (!this._destroyed) {
-        this._reclaimFailedReservations();
-        if (node.state !== 'loaded') this._emit('progress', this._getProgressEvent());
+        const compacted = this._reclaimFailedReservations();
+        if (!compacted && node.state !== 'loaded') this._emit('progress', this._getProgressEvent());
         this.loadQueuedNodes();
       }
     }
@@ -1122,6 +1122,7 @@ export class EptStreamingLoader {
     this._totalLoadedPoints = next;
     this._hasReservationGaps = false;
     this._flushLayerUpdate();
+    this._emit('progress', this._getProgressEvent());
     return true;
   }
 

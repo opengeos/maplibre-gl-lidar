@@ -456,8 +456,11 @@ export function getClassificationName(code: number, styles?: ClassificationStyle
 export function getAvailableClassifications(data: PointCloudData): Set<number> {
   const classifications = new Set<number>();
   if (data.hasClassification && data.classifications) {
-    for (let i = 0; i < data.pointCount; i++) {
-      classifications.add(data.classifications[i]);
+    // Indices outside the loaded runs hold no real point.
+    for (const { start, count } of data.nodeRanges ?? [{ start: 0, count: data.pointCount }]) {
+      for (let i = start; i < start + count; i++) {
+        classifications.add(data.classifications[i]);
+      }
     }
   }
   return classifications;

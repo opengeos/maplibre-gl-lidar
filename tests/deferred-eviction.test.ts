@@ -41,6 +41,7 @@ describe.each([
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   function setup() {
@@ -70,6 +71,20 @@ describe.each([
     expect(loader.selectNodesForViewport).toHaveBeenCalledTimes(1);
 
     loader.busy = false;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(loader.selectNodesForViewport.mock.calls.length).toBeGreaterThan(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('runs again even if the eviction throws, e.g. from an event listener', async () => {
+    const { loader, handle } = setup();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await handle(viewport, 'a');
+
+    loader.busy = false;
+    loader.evictLoadedNodesOutsideViewport.mockImplementationOnce(() => {
+      throw new Error('listener failed');
+    });
     await vi.advanceTimersByTimeAsync(200);
     expect(loader.selectNodesForViewport.mock.calls.length).toBeGreaterThan(1);
     expect(vi.getTimerCount()).toBe(0);
