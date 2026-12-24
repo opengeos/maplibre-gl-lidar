@@ -2,7 +2,7 @@ import { PointCloudLayer } from '@deck.gl/layers';
 import type { PickingInfo } from '@deck.gl/core';
 import { COORDINATE_SYSTEM } from '@deck.gl/core';
 import type { DeckOverlay } from '../core/DeckOverlay';
-import type { PointCloudData } from '../loaders/types';
+import type { PointCloudData, PointNodeRange } from '../loaders/types';
 import type { ColorScheme, PointCloudBounds, ColormapName, ColorRangeConfig } from '../core/types';
 import type { PointCloudLayerOptions, PickedPointInfo, PointCloudStyleOverride } from './types';
 import {
@@ -892,6 +892,7 @@ export class PointCloudManager {
     const positions = new Float32Array(totalPoints * 3);
     const intensities = new Float32Array(totalPoints);
     const classifications = new Uint8Array(totalPoints);
+    const nodeRanges: PointNodeRange[] = [];
 
     let offset = 0;
     for (const pc of this._pointClouds.values()) {
@@ -916,6 +917,10 @@ export class PointCloudManager {
         classifications.set(data.classifications.subarray(0, count), offset);
       }
 
+      for (const range of data.nodeRanges ?? [{ key: pc.id, start: 0, count }]) {
+        nodeRanges.push({ ...range, start: range.start + offset });
+      }
+
       offset += count;
     }
 
@@ -929,6 +934,7 @@ export class PointCloudManager {
       hasRGB: firstPc.data.hasRGB,
       hasIntensity: true,
       hasClassification: true,
+      nodeRanges,
     };
   }
 
@@ -968,23 +974,26 @@ export class PointCloudManager {
       : undefined;
     const filteredIndices: number[] = [];
 
-    for (let i = 0; i < data.pointCount; i++) {
-      const elevation = data.positions[i * 3 + 2];
-      if (
-        elevationRange !== null &&
-        (elevation < elevationRange[0] || elevation > elevationRange[1])
-      ) {
-        continue;
+    // Indices outside the loaded runs hold no real point.
+    for (const { start, count } of data.nodeRanges ?? [{ start: 0, count: data.pointCount }]) {
+      for (let i = start; i < start + count; i++) {
+        const elevation = data.positions[i * 3 + 2];
+        if (
+          elevationRange !== null &&
+          (elevation < elevationRange[0] || elevation > elevationRange[1])
+        ) {
+          continue;
+        }
+        if (
+          filterRange !== null &&
+          filterValues &&
+          // Negated so that no-data (NaN) fails the filter
+          !(filterValues[i] >= filterRange[0] && filterValues[i] <= filterRange[1])
+        ) {
+          continue;
+        }
+        filteredIndices.push(i);
       }
-      if (
-        filterRange !== null &&
-        filterValues &&
-        // Negated so that no-data (NaN) fails the filter
-        !(filterValues[i] >= filterRange[0] && filterValues[i] <= filterRange[1])
-      ) {
-        continue;
-      }
-      filteredIndices.push(i);
     }
 
     // If no points pass the filter, don't create any layers

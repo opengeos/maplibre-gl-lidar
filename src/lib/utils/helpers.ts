@@ -244,6 +244,7 @@ export function computePercentileBounds(
  */
 export function isGeographicWkt(wkt: string): boolean {
   return (
-    /\b(GEOGCS|GEOGCRS|GEODCRS)\s*\[/i.test(wkt) && !/\b(PROJCS|PROJCRS)\s*\[/i.test(wkt)
+    /\b(GEOGCS|GEOGCRS|GEOGRAPHICCRS|GEODCRS|GEODETICCRS)\s*\[/i.test(wkt) &&
+    !/\b(PROJCS|PROJCRS|PROJECTEDCRS)\s*\[/i.test(wkt)
   );
 }

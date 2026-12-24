@@ -22,7 +22,7 @@ export class ElevationProfileExtractor {
     coordinateOrigin: [number, number, number]
   ): ElevationProfile {
     const points: ProfilePoint[] = [];
-    const { positions, intensities, classifications, pointCount } = pointCloudData;
+    const { positions, intensities, classifications, pointCount, nodeRanges } = pointCloudData;
 
     // Pre-compute line properties
     const lineStart = line.start;
@@ -34,34 +34,36 @@ export class ElevationProfileExtractor {
     const dy = lineEnd[1] - lineStart[1];
     const lineLengthSq = dx * dx + dy * dy;
 
-    // Extract points within buffer
-    for (let i = 0; i < pointCount; i++) {
-      // Reconstruct absolute coordinates
-      const lng = positions[i * 3] + coordinateOrigin[0];
-      const lat = positions[i * 3 + 1] + coordinateOrigin[1];
-      const elevation = positions[i * 3 + 2];
+    // Extract points within buffer. Indices outside the loaded runs hold no real point.
+    for (const { start, count } of nodeRanges ?? [{ start: 0, count: pointCount }]) {
+      for (let i = start; i < start + count; i++) {
+        // Reconstruct absolute coordinates
+        const lng = positions[i * 3] + coordinateOrigin[0];
+        const lat = positions[i * 3 + 1] + coordinateOrigin[1];
+        const elevation = positions[i * 3 + 2];
 
-      // Calculate perpendicular distance from line
-      const { distance: distanceAlongLine, offset } = this.pointToLineDistance(
-        [lng, lat],
-        lineStart,
-        lineEnd,
-        lineLengthSq,
-        totalDistance
-      );
+        // Calculate perpendicular distance from line
+        const { distance: distanceAlongLine, offset } = this.pointToLineDistance(
+          [lng, lat],
+          lineStart,
+          lineEnd,
+          lineLengthSq,
+          totalDistance
+        );
 
-      // Check if point is within buffer
-      if (offset <= line.bufferDistance && distanceAlongLine >= 0 && distanceAlongLine <= totalDistance) {
-        const point: ProfilePoint = {
-          distance: distanceAlongLine,
-          elevation,
-          offsetFromLine: offset,
-          longitude: lng,
-          latitude: lat,
-          intensity: intensities ? intensities[i] : undefined,
-          classification: classifications ? classifications[i] : undefined,
-        };
-        points.push(point);
+        // Check if point is within buffer
+        if (offset <= line.bufferDistance && distanceAlongLine >= 0 && distanceAlongLine <= totalDistance) {
+          const point: ProfilePoint = {
+            distance: distanceAlongLine,
+            elevation,
+            offsetFromLine: offset,
+            longitude: lng,
+            latitude: lat,
+            intensity: intensities ? intensities[i] : undefined,
+            classification: classifications ? classifications[i] : undefined,
+          };
+          points.push(point);
+        }
       }
     }
 

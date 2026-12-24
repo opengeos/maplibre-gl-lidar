@@ -920,7 +920,7 @@ export class EptStreamingLoader {
       this._totalLoadedPoints = nextStart;
       this._totalLoadedNodes = keepNodes.length;
       this._emit('progress', this._getProgressEvent());
-      this._scheduleLayerUpdate();
+      this._flushLayerUpdate();
     }
 
     return true;
@@ -1018,6 +1018,8 @@ export class EptStreamingLoader {
 
     try {
       const buffer = await this._fetchNodeData(this._getDataUrl(node.key), fetchController.signal);
+      // Only the download can be abandoned: a decode error is a failure wherever the viewport is.
+      this._nodeFetchControllers.delete(node);
       // The buffers are released once destroy() has run.
       if (this._destroyed) return;
 
@@ -1119,7 +1121,7 @@ export class EptStreamingLoader {
     }
     this._totalLoadedPoints = next;
     this._hasReservationGaps = false;
-    this._scheduleLayerUpdate();
+    this._flushLayerUpdate();
     return true;
   }
 
@@ -1369,6 +1371,17 @@ export class EptStreamingLoader {
       this._pendingLayerUpdate = false;
       this._updateBatchTimeout = null;
     }, LAYER_UPDATE_BATCH_MS);
+  }
+
+  /**
+   * Updates the layers now, in place of any scheduled update. Needed once points have moved in
+   * the buffers, as picking reads them by the indices the layers were built with.
+   */
+  private _flushLayerUpdate(): void {
+    if (this._updateBatchTimeout) clearTimeout(this._updateBatchTimeout);
+    this._updateBatchTimeout = null;
+    this._pendingLayerUpdate = false;
+    this._performLayerUpdate();
   }
 
   /**
