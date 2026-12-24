@@ -235,3 +235,19 @@ export function computePercentileBounds(
   return { min, max };
 }
 
+/**
+ * Detects if the WKT's horizontal CRS is geographic (lng/lat in degrees). A projected
+ * WKT also names the geographic CRS it is based on, and a geodetic one may be Cartesian.
+ *
+ * @param wkt - WKT of the source CRS
+ * @returns True if horizontal coordinates are in degrees
+ */
+export function isGeographicWkt(wkt: string): boolean {
+  // The horizontal CRS comes first in a compound WKT. WKT1 has no CS element.
+  const coordinateSystem = wkt.match(/\bCS\s*\[\s*(\w+)/i)?.[1].toLowerCase();
+  return (
+    coordinateSystem !== 'cartesian' &&
+    /\b(GEOGCS|GEOGCRS|GEOGRAPHICCRS|GEODCRS|GEODETICCRS)\s*\[/i.test(wkt) &&
+    !/\b(PROJCS|PROJCRS|PROJECTEDCRS)\s*\[/i.test(wkt)
+  );
+}

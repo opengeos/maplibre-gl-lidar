@@ -19,6 +19,7 @@ import type {
 import type { PointCloudData, ExtraPointAttributes, AttributeArray, PointNodeRange } from './types';
 import type { PointCloudBounds } from '../core/types';
 import { getExtraBytesArrayType, withNoData } from './extra-attributes';
+import { isGeographicWkt } from '../utils/helpers';
 
 /**
  * Source type for streaming loader - can be URL, File, or ArrayBuffer
@@ -424,15 +425,15 @@ export class CopcStreamingLoader {
 
     // Convert spacing to meters. When the source CRS is geographic (lng/lat
     // in degrees), info.spacing is in degrees and must be converted before it
-    // can be compared to screen ground resolution in meters. We detect a
-    // geographic source as one where no projection transformation was set up
-    // and the header bounds fall within valid lng/lat ranges.
-    const looksGeographic =
-      !this._needsTransform &&
-      Math.abs(header.min[0]) <= 180 &&
-      Math.abs(header.max[0]) <= 180 &&
-      Math.abs(header.min[1]) <= 90 &&
-      Math.abs(header.max[1]) <= 90;
+    // can be compared to screen ground resolution in meters. Without a WKT, a
+    // source is taken as geographic when the header bounds fall within valid
+    // lng/lat ranges.
+    const looksGeographic = this._copc.wkt
+      ? isGeographicWkt(this._copc.wkt)
+      : Math.abs(header.min[0]) <= 180 &&
+        Math.abs(header.max[0]) <= 180 &&
+        Math.abs(header.min[1]) <= 90 &&
+        Math.abs(header.max[1]) <= 90;
     if (looksGeographic) {
       const centerLat = (this._bounds.minY + this._bounds.maxY) / 2;
       const metersPerDegreeLng = 111320 * Math.cos((centerLat * Math.PI) / 180);

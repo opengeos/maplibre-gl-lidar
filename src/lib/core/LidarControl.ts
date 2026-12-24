@@ -193,7 +193,11 @@ export class LidarControl implements IControl {
   private _viewportManagers: Map<string, ViewportManager> = new Map();
   private _copcViewportRequestIds: Map<string, number> = new Map();
   private _eptViewportRequestIds: Map<string, number> = new Map();
-  private _eptLastViewport: Map<string, ViewportInfo> = new Map();
+  /**
+   * Viewport request ids, by dataset, waiting for in-flight requests to finish so out-of-view
+   * nodes can be evicted.
+   */
+  private _pendingEvictions: Map<string, number> = new Map();
 
   // Track whether the user has explicitly set zOffset (to skip autoZOffset)
   private _manualZOffset = false;
@@ -1516,7 +1520,6 @@ export class LidarControl implements IControl {
         this._eptStreamingLoaders.delete(tileId);
         this._copcViewportRequestIds.delete(tileId);
         this._eptViewportRequestIds.delete(tileId);
-        this._eptLastViewport.delete(tileId);
         // The tiles left may be recolored without loading anything new.
         const recolored = this._pointCloudManager?.removePointCloud(tileId);
         const attributeBoundsChanged = this._updateComputedColorBounds();
@@ -1806,7 +1809,6 @@ export class LidarControl implements IControl {
         this._eptStreamingLoaders.delete(id);
       }
       this._eptViewportRequestIds.delete(id);
-      this._eptLastViewport.delete(id);
       const viewportManager = this._viewportManagers.get(id);
       if (viewportManager) {
         viewportManager.destroy();
@@ -1829,43 +1831,6 @@ export class LidarControl implements IControl {
     }
   }
 
-  /**
-   * Handles viewport changes for EPT streaming mode.
-   *
-   * @param viewport - Current viewport information
-   * @param datasetId - ID of the EPT dataset
-   */
-  private _shouldResetEptForViewportChange(
-    previous: ViewportInfo | undefined,
-    current: ViewportInfo
-  ): boolean {
-    if (!previous) return false;
-
-    const [prevWest, prevSouth, prevEast, prevNorth] = previous.bounds;
-    const [curWest, curSouth, curEast, curNorth] = current.bounds;
-
-    const intersects = !(
-      curEast < prevWest ||
-      curWest > prevEast ||
-      curNorth < prevSouth ||
-      curSouth > prevNorth
-    );
-
-    // Reset if viewports don't intersect at all
-    if (!intersects) return true;
-
-    const prevWidth = prevEast - prevWest;
-    const prevHeight = prevNorth - prevSouth;
-    const dx = current.center[0] - previous.center[0];
-    const dy = current.center[1] - previous.center[1];
-    const centerDistance = Math.sqrt(dx * dx + dy * dy);
-
-    // Reset if center moved more than 30% of viewport dimension
-    const threshold = Math.max(prevWidth, prevHeight) * 0.3;
-
-    return centerDistance > threshold;
-  }
-
   private async _handleViewportChangeForEptStreaming(
     viewport: ViewportInfo,
     datasetId: string,
@@ -1882,20 +1847,20 @@ export class LidarControl implements IControl {
 
       if (this._eptViewportRequestIds.get(datasetId) !== currentRequestId) return;
 
-      const previousViewport = this._eptLastViewport.get(datasetId);
-      const shouldResetForMove = this._shouldResetEptForViewportChange(previousViewport, viewport);
-      this._eptLastViewport.set(datasetId, viewport);
-
       eptLoader.pruneQueueForViewport(viewport);
 
-      if (shouldResetForMove) {
-        const resetSucceeded = eptLoader.resetLoadedData();
-        if (!resetSucceeded) {
-          setTimeout(() => {
-            this._handleViewportChangeForEptStreaming(viewport, datasetId, currentRequestId);
-          }, 200);
-          return;
-        }
+      const evictSucceeded = eptLoader.evictLoadedNodesOutsideViewport(viewport);
+      if (!evictSucceeded) {
+        this._rerunOnceEvictable(
+          datasetId,
+          currentRequestId,
+          eptLoader,
+          viewport,
+          () =>
+            this._eptStreamingLoaders.get(datasetId) === eptLoader &&
+            this._eptViewportRequestIds.get(datasetId) === currentRequestId,
+          () => this._handleViewportChangeForEptStreaming(viewport, datasetId, currentRequestId)
+        );
       }
 
       let nodesToLoad = await eptLoader.selectNodesForViewport(viewport);
@@ -1905,7 +1870,7 @@ export class LidarControl implements IControl {
       let resetSucceeded = false;
       const loadedPoints = eptLoader.getLoadedPointCount();
       const pointBudget = eptLoader.getPointBudget();
-      const budgetReached = loadedPoints >= pointBudget * 0.8; // 80% threshold
+      const budgetReached = evictSucceeded && loadedPoints >= pointBudget * 0.8; // 80% threshold
       const minDepthForCoverage = Math.max(0, viewport.targetDepth - 2);
 
       // Check coverage ratio - if less than 50% is covered, we need to load more
@@ -2128,6 +2093,46 @@ export class LidarControl implements IControl {
   }
 
   /**
+   * Eviction can't run while requests are writing into the buffers. Rather than hold up node
+   * selection, polls until it can evict, then reruns the viewport handler once with the
+   * freed budget. Stops if `isCurrent` turns false, i.e. a newer viewport or an unload.
+   */
+  private _rerunOnceEvictable(
+    datasetId: string,
+    requestId: number,
+    loader: Pick<EptStreamingLoader, 'evictLoadedNodesOutsideViewport'>,
+    viewport: ViewportInfo,
+    isCurrent: () => boolean,
+    rerun: () => void
+  ): void {
+    if (this._pendingEvictions.get(datasetId) === requestId) {
+      return;
+    }
+    this._pendingEvictions.set(datasetId, requestId);
+    const poll = (): void => {
+      if (this._pendingEvictions.get(datasetId) !== requestId) {
+        return;
+      }
+      if (!isCurrent()) {
+        this._pendingEvictions.delete(datasetId);
+        return;
+      }
+      try {
+        if (!loader.evictLoadedNodesOutsideViewport(viewport)) {
+          setTimeout(poll, 200);
+          return;
+        }
+      } catch (err) {
+        // An event listener may throw; the rerun must still happen.
+        console.warn('Failed to evict nodes outside the viewport:', err);
+      }
+      this._pendingEvictions.delete(datasetId);
+      rerun();
+    };
+    setTimeout(poll, 200);
+  }
+
+  /**
    * Handles viewport changes for streaming mode.
    * Selects and loads nodes based on current viewport.
    *
@@ -2154,10 +2159,16 @@ export class LidarControl implements IControl {
 
       const evictSucceeded = streamingLoader.evictLoadedNodesOutsideViewport(viewport);
       if (!evictSucceeded) {
-        setTimeout(() => {
-          this._handleViewportChangeForStreaming(viewport, datasetId, currentRequestId);
-        }, 200);
-        return;
+        this._rerunOnceEvictable(
+          datasetId,
+          currentRequestId,
+          streamingLoader,
+          viewport,
+          () =>
+            this._streamingLoaders.get(datasetId) === streamingLoader &&
+            this._copcViewportRequestIds.get(datasetId) === currentRequestId,
+          () => this._handleViewportChangeForStreaming(viewport, datasetId, currentRequestId)
+        );
       }
 
       let nodesToLoad = await streamingLoader.selectNodesForViewport(viewport);
@@ -2167,7 +2178,7 @@ export class LidarControl implements IControl {
       let resetSucceeded = false;
       const loadedPoints = streamingLoader.getLoadedPointCount();
       const pointBudget = streamingLoader.getPointBudget();
-      const budgetReached = loadedPoints >= pointBudget * 0.8;
+      const budgetReached = evictSucceeded && loadedPoints >= pointBudget * 0.8;
       const minDepthForCoverage = Math.max(0, viewport.targetDepth - 2);
       const coverageRatio = streamingLoader.getViewportCoverageRatio(viewport, minDepthForCoverage);
       const needsCoverage = coverageRatio < 0.5;
@@ -2286,7 +2297,6 @@ export class LidarControl implements IControl {
       }
       this._eptStreamingLoaders.clear();
       this._eptViewportRequestIds.clear();
-      this._eptLastViewport.clear();
 
       // Remove all streaming point clouds from manager
       for (const streamingId of streamingIds) {
