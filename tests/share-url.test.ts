@@ -139,6 +139,9 @@ describe('share URL helpers', () => {
     expect(hasLidarShareParams('https://example.com/?noNoise=1')).toBe(false);
     expect(parseLidarSharePayloadFromUrl('https://example.com/?noNoise=1')).toBeNull();
 
+    expect(hasLidarShareParams('https://example.com/?url=&noNoise=1')).toBe(false);
+    expect(hasLidarShareParams('https://example.com/?url=%20&noNoise=1')).toBe(false);
+
     const shared = 'https://example.com/?url=https://example.com/a.laz&noNoise=1';
     expect(hasLidarShareParams(shared)).toBe(true);
     expect(parseLidarSharePayloadFromUrl(shared)?.visualization.excludeNoise).toBe(true);

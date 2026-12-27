@@ -399,6 +399,8 @@ export class LidarControl implements IControl {
     // Remove button container from control stack
     this._container?.parentNode?.removeChild(this._container);
 
+    this._panelBuilder?.dispose();
+
     // Clear references
     this._map = undefined;
     this._mapContainer = undefined;
@@ -714,8 +716,9 @@ export class LidarControl implements IControl {
    */
   refreshPointColors(): void {
     this._pointCloudManager?.refreshColors();
-    // Edited classes may add or remove classification codes.
-    const available = new Set<number>();
+    // Edited classes may add or remove classification codes. Hidden ones stay
+    // listed even while not loaded, so that they can be shown again.
+    const available = new Set(this._state.hiddenClassifications);
     for (const info of this._state.pointClouds) {
       const data = this.getPointCloudData(info.id);
       if (data) for (const code of getAvailableClassifications(data)) available.add(code);

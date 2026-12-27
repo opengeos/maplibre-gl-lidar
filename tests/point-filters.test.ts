@@ -98,6 +98,12 @@ it('noise filter leaves out classes 7 and 18, alone or with overlap', () => {
   expect(kept(data, { excludeNoise: false })).toEqual([0, 1, 2, 3]);
 });
 
+it('class filters keep points whose cloud has no classes', () => {
+  const data = { ...cloud(2, { Overlap: Uint8Array.of(0, 1) }), hasClassification: false };
+  expect(kept(data, { hiddenClassifications: new Set([0]) })).toEqual([0, 1]);
+  expect(kept(data, { hiddenClassifications: new Set([0]), excludeOverlap: true })).toEqual([0]);
+});
+
 describe('isolated point filter', () => {
   /** Ground points on a grid with the given spacing, then the extra points, all in meters. */
   function scene(spacing: number, extra: number[][]): PointCloudData {
@@ -204,6 +210,9 @@ it('unloading a cloud keeps a hidden class that a streaming cloud may load again
   expect(control.getHiddenClassifications()).toEqual([6]);
   // Still listed, so that it can be shown again
   expect(control.getAvailableClassifications().sort()).toEqual([2, 6]);
+
+  control.refreshPointColors();
+  expect(control.getAvailableClassifications()).toContain(6);
 
   control.unloadPointCloud('stream');
   expect(control.getHiddenClassifications()).toEqual([]);
@@ -406,6 +415,35 @@ describe('panel', () => {
 
     checkbox.click();
     expect(onIsolationDistanceChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it('drops a pending isolation distance when the control is removed', () => {
+    vi.useFakeTimers();
+    try {
+      const control = new LidarControl({ isolationDistance: 20 });
+      const internals = control as unknown as { _panelBuilder?: PanelBuilder };
+      const builder = new PanelBuilder(
+        {
+          onIsolationDistanceChange: (distance: number | null) =>
+            control.setIsolationDistance(distance),
+        } as unknown as PanelBuilderCallbacks,
+        control.getState()
+      );
+      internals._panelBuilder = builder;
+      document.body.replaceChildren(builder.build());
+      const slider = document
+        .querySelector('#lidar-isolation-checkbox')!
+        .closest('.lidar-control-group')!
+        .querySelector<HTMLInputElement>('input[type="range"]')!;
+      slider.value = '50';
+      slider.dispatchEvent(new Event('input'));
+      control.onRemove();
+      control.setIsolationDistance(null);
+      vi.advanceTimersByTime(1000);
+      expect(control.getIsolationDistance()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([2, 37.5, 150])('keeps an isolation distance of %d m the slider cannot show', (distance) => {

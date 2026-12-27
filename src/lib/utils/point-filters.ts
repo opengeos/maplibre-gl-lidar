@@ -122,7 +122,9 @@ export function createPointFilter(
     ...(excludeOverlap ? [OVERLAP_CLASS] : []),
     ...(excludeNoise ? NOISE_CLASSES : []),
   ]);
-  const classes = hiddenClasses.size > 0 ? data.classifications : undefined;
+  // Clouds without classes may still have a buffer, full of zeros
+  const classes =
+    hiddenClasses.size > 0 && data.hasClassification ? data.classifications : undefined;
 
   const filtersReturns = returnNumbers !== undefined && returnCounts !== undefined;
   const isolated = options.isolationDistance

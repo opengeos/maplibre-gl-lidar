@@ -13,7 +13,7 @@ import { DualRangeSlider } from './DualRangeSlider';
 import { ClassificationLegend } from './ClassificationLegend';
 import { Colorbar } from './Colorbar';
 import { PercentileRangeControl } from './PercentileRangeControl';
-import { debounce, formatNumber, getAdaptiveRangeStep } from '../utils/helpers';
+import { formatNumber, getAdaptiveRangeStep } from '../utils/helpers';
 import { DEFAULT_ISOLATION_DISTANCE } from '../utils/isolated-points';
 import { NOISE_CLASSES, OVERLAP_CLASS, RETURN_GROUPS } from '../utils/point-filters';
 import { COLORMAP_LABELS, COLORMAP_NAMES } from '../colorizers/Colormaps';
@@ -145,6 +145,7 @@ export class PanelBuilder {
   private _shownIsolationDistance: number | null = null;
   /** The distance to filter at, which the slider's range and steps may not include */
   private _isolationDistance = DEFAULT_ISOLATION_DISTANCE;
+  private _isolationTimer?: ReturnType<typeof setTimeout>;
   private _isolationSliderContainer?: HTMLElement;
   private _isolationHint?: HTMLElement;
   private _zOffsetCheckbox?: HTMLInputElement;
@@ -969,6 +970,11 @@ export class PanelBuilder {
     return group;
   }
 
+  /** Drops changes not applied yet. Call when the panel is removed. */
+  dispose(): void {
+    clearTimeout(this._isolationTimer);
+  }
+
   /** Reflects the state in the return filter. */
   private _updateReturnFilter(): void {
     const { hiddenReturns, hasReturnAttributes } = this._state;
@@ -1072,9 +1078,12 @@ export class PanelBuilder {
     this._isolationCheckbox = checkbox;
 
     // Debounced, as every distance searches all points again
-    const applyDistance = debounce(() => {
-      if (checkbox.checked) this._callbacks.onIsolationDistanceChange(this._isolationDistance);
-    }, 200);
+    const applyDistance = () => {
+      clearTimeout(this._isolationTimer);
+      this._isolationTimer = setTimeout(() => {
+        if (checkbox.checked) this._callbacks.onIsolationDistanceChange(this._isolationDistance);
+      }, 200);
+    };
     this._isolationSlider = new RangeSlider({
       label: 'Neighbor distance (m)',
       min: 5,

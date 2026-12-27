@@ -397,7 +397,8 @@ function parseColorScheme(value: string | null): ColorScheme {
 }
 
 function hasFlatLidarShareParams(params: URLSearchParams): boolean {
-  const filtersCount = params.has(LEGACY_URL_PARAM) && !params.has(LIDAR_SHARE_PARAM);
+  const hasSource = params.getAll(LEGACY_URL_PARAM).some((source) => source.trim() !== '');
+  const filtersCount = hasSource && !params.has(LIDAR_SHARE_PARAM);
   return FLAT_SHARE_PARAMS.some(
     (param) =>
       param !== LEGACY_URL_PARAM &&
