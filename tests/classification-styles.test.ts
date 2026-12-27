@@ -48,10 +48,6 @@ describe('classification styles', () => {
     const legend = new ClassificationLegend({
       classifications: [64],
       hiddenClassifications: new Set(),
-      hiddenReturns: new Set(),
-      excludeOverlap: false,
-      excludeNoise: false,
-      isolationDistance: null,
       onToggle: () => {},
       onShowAll: () => {},
       onHideAll: () => {},

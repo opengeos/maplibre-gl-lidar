@@ -61,6 +61,17 @@ describe('LidarControlReact', () => {
     expect(control.getIsolationDistance()).toBeNull();
   });
 
+  it('loads the default data when the page URL has only a filter setting', () => {
+    const load = vi.spyOn(LidarControl.prototype, 'loadPointCloud').mockResolvedValue({} as never);
+    window.history.replaceState(null, '', '/?noNoise=1');
+    try {
+      render(<LidarControlReact map={map} defaultUrl="https://example.com/a.laz" />);
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+    expect(load).toHaveBeenCalledWith('https://example.com/a.laz');
+  });
+
   it('does not reapply an equal custom color scheme', () => {
     const setColorScheme = vi.spyOn(LidarControl.prototype, 'setColorScheme');
     const element = () => (

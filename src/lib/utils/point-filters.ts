@@ -40,8 +40,9 @@ export function getReturnGroup(
   returnNumber: number,
   numberOfReturns: number
 ): ReturnGroup | undefined {
-  // Negated so that no-data (NaN) is invalid too
-  if (!(returnNumber >= 1 && returnNumber <= numberOfReturns)) return undefined;
+  // No-data (NaN) is not an integer either
+  if (!Number.isInteger(returnNumber) || !Number.isInteger(numberOfReturns)) return undefined;
+  if (returnNumber < 1 || returnNumber > numberOfReturns) return undefined;
   if (numberOfReturns === 1) return 'single';
   if (returnNumber === 1) return 'first';
   return returnNumber === numberOfReturns ? 'last' : 'intermediate';

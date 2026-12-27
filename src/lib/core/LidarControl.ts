@@ -535,15 +535,20 @@ export class LidarControl implements IControl {
   /**
    * Applies the state left after point clouds are removed, with the color
    * bounds and classes recomputed first so that `statechange` reports the new
-   * ones. Classes no longer loaded are no longer hidden either.
+   * ones. Classes no longer loaded are no longer hidden either, unless a
+   * streaming cloud is left, which may load them again.
    */
   private _setStateAfterRemoval(newState: Partial<LidarState>): void {
     const availableClassifications =
       this._pointCloudManager?.getAvailableClassifications() ?? new Set<number>();
     const previouslyHidden = this._state.hiddenClassifications;
     const hiddenClassifications = new Set(
-      [...previouslyHidden].filter((code) => availableClassifications.has(code))
+      [...previouslyHidden].filter(
+        (code) => this.isStreaming() || availableClassifications.has(code)
+      )
     );
+    // Listed even while not loaded, so that they can be shown again
+    for (const code of hiddenClassifications) availableClassifications.add(code);
     if (hiddenClassifications.size !== previouslyHidden.size) {
       this._pointCloudManager?.setHiddenClassifications(hiddenClassifications);
     }

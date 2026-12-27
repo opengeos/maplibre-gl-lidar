@@ -17,6 +17,16 @@ const MIN_COLUMN_POINTS = 30;
 const cache = new WeakMap<PointCloudData, { distance: number; isolated: Uint8Array }>();
 
 /**
+ * Forgets the isolated points found in a cloud. Call when its data may have been
+ * edited in place.
+ *
+ * @param data - Point cloud data
+ */
+export function forgetIsolatedPoints(data: PointCloudData): void {
+  cache.delete(data);
+}
+
+/**
  * Finds stray points: those with at most a few others around them although
  * there are plenty above or below, such as birds and other unclassified noise.
  * Points are counted in cubes of the given size, in a point's own cube and those

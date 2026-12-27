@@ -143,6 +143,8 @@ export class PanelBuilder {
   private _isolationCheckbox?: HTMLInputElement;
   private _isolationSlider?: RangeSlider;
   private _shownIsolationDistance: number | null = null;
+  /** The distance to filter at, which the slider's range and steps may not include */
+  private _isolationDistance = DEFAULT_ISOLATION_DISTANCE;
   private _isolationSliderContainer?: HTMLElement;
   private _isolationHint?: HTMLElement;
   private _zOffsetCheckbox?: HTMLInputElement;
@@ -983,7 +985,9 @@ export class PanelBuilder {
       this._returnFilterNotice.style.display = hiddenReturns.size > 0 ? 'block' : 'none';
     }
     if (this._returnFilterContainer) {
-      this._returnFilterContainer.style.display = hasReturnAttributes ? 'block' : 'none';
+      // An active filter stays on offer, so it can be turned off
+      this._returnFilterContainer.style.display =
+        hasReturnAttributes || hiddenReturns.size > 0 ? 'block' : 'none';
     }
   }
 
@@ -1062,25 +1066,24 @@ export class PanelBuilder {
       'lidar-isolation-checkbox',
       'Isolated points',
       'Hides stray points with almost nothing around them. Can also hide thin features such as wires.',
-      (exclude) => {
-        const distance = this._isolationSlider?.getValue() ?? DEFAULT_ISOLATION_DISTANCE;
-        this._callbacks.onIsolationDistanceChange(exclude ? distance : null);
-      }
+      (exclude) =>
+        this._callbacks.onIsolationDistanceChange(exclude ? this._isolationDistance : null)
     );
     this._isolationCheckbox = checkbox;
 
     // Debounced, as every distance searches all points again
     const applyDistance = debounce(() => {
-      const distance = this._isolationSlider?.getValue();
-      if (checkbox.checked && distance) this._callbacks.onIsolationDistanceChange(distance);
+      if (checkbox.checked) this._callbacks.onIsolationDistanceChange(this._isolationDistance);
     }, 200);
     this._isolationSlider = new RangeSlider({
       label: 'Neighbor distance (m)',
       min: 5,
       max: 100,
       step: 5,
-      value: this._state.isolationDistance ?? DEFAULT_ISOLATION_DISTANCE,
-      onChange: () => {
+      value: this._isolationDistance,
+      formatValue: String,
+      onChange: (distance) => {
+        this._isolationDistance = distance;
         this._updateIsolationHint();
         applyDistance();
       },
@@ -1103,6 +1106,7 @@ export class PanelBuilder {
     }
     // Only when changed elsewhere, so that other updates do not undo a drag in progress
     if (isolationDistance !== null && isolationDistance !== this._shownIsolationDistance) {
+      this._isolationDistance = isolationDistance;
       this._isolationSlider?.setValue(isolationDistance);
     }
     this._shownIsolationDistance = isolationDistance;
@@ -1111,9 +1115,8 @@ export class PanelBuilder {
 
   /** Says in words what the isolated point filter's slider is set to. */
   private _updateIsolationHint(): void {
-    if (!this._isolationHint || !this._isolationSlider) return;
-    const distance = this._isolationSlider.getValue();
-    this._isolationHint.textContent = `Hides points with almost no others within ${distance} m.`;
+    if (!this._isolationHint) return;
+    this._isolationHint.textContent = `Hides points with almost no others within ${this._isolationDistance} m.`;
   }
 
   /**

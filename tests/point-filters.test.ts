@@ -56,6 +56,8 @@ describe('return filter', () => {
       'single', 'first', 'intermediate', 'last', undefined, undefined, undefined,
     ]);
     expect(getReturnGroup(NaN, NaN)).toBeUndefined();
+    expect(getReturnGroup(1.5, 3)).toBeUndefined();
+    expect(getReturnGroup(Infinity, Infinity)).toBeUndefined();
   });
 
   it('leaves out hidden groups and invalid returns, only while active', () => {
@@ -181,6 +183,58 @@ it('unloading a cloud keeps the classes, and class filter, of those left', () =>
   expect(manager.getOptions().hiddenClassifications).toEqual(new Set());
 });
 
+it('unloading a cloud keeps a hidden class that a streaming cloud may load again', () => {
+  const control = new LidarControl();
+  const manager = new PointCloudManager({
+    addLayer: () => {},
+    removeLayer: () => {},
+  } as unknown as DeckOverlay);
+  const loaders = new Map([['stream', { destroy: () => {} }]]);
+  Object.assign(control as unknown as Record<string, unknown>, {
+    _pointCloudManager: manager,
+    _streamingLoaders: loaders,
+  });
+  manager.addPointCloud('stream', cloud(2, undefined, Uint8Array.of(2, 6)));
+  manager.addPointCloud('file', cloud(1, undefined, Uint8Array.of(2)));
+  control.setClassificationVisibility(6, false);
+  manager.updatePointCloud('stream', cloud(1, undefined, Uint8Array.of(2)));
+
+  control.unloadPointCloud('file');
+  expect(manager.getOptions().hiddenClassifications).toEqual(new Set([6]));
+  expect(control.getHiddenClassifications()).toEqual([6]);
+  // Still listed, so that it can be shown again
+  expect(control.getAvailableClassifications().sort()).toEqual([2, 6]);
+
+  control.unloadPointCloud('stream');
+  expect(control.getHiddenClassifications()).toEqual([]);
+});
+
+it('looks for isolated points again after the data is edited in place', () => {
+  const layers = new Map<string, { props: { data: { length: number } } }>();
+  const manager = new PointCloudManager(
+    {
+      addLayer: (id: string, layer: never) => layers.set(id, layer),
+      removeLayer: (id: string) => layers.delete(id),
+    } as unknown as DeckOverlay,
+    { isolationDistance: 20 }
+  );
+  const data = cloud(401);
+  for (let i = 0; i < 400; i++) {
+    data.positions.set([((i % 20) * 5) / 111320, (Math.floor(i / 20) * 5) / 111320, 0], i * 3);
+  }
+  const drawnAt = (id: string, height: number, update: () => void) => {
+    data.positions.set([50 / 111320, 50 / 111320, height], 1200);
+    update();
+    return layers.get(`pointcloud-${id}-chunk0`)!.props.data.length;
+  };
+
+  expect(drawnAt('a', 200, () => manager.addPointCloud('a', data))).toBe(400);
+  expect(drawnAt('a', 0, () => manager.updatePointCloud('a', data))).toBe(401);
+  expect(drawnAt('a', 200, () => manager.refreshColors())).toBe(400);
+  manager.addGroup('group');
+  expect(drawnAt('b', 0, () => manager.updateGroupMember('group', 'b', data))).toBe(401);
+});
+
 it('filters the drawn points, and restores them', () => {
   const layers = new Map<string, { props: { data: { length: number } } }>();
   const manager = new PointCloudManager({
@@ -296,6 +350,14 @@ describe('panel', () => {
     expect([returns.style.display, overlap.style.display]).toEqual(['none', 'block']);
   });
 
+  it('keeps offering an active return filter that no loaded data can use', () => {
+    const { builder, state, find, onHiddenReturnsChange } = setup();
+    builder.updateState({ ...state, hiddenReturns: new Set(['first']) });
+    expect(find('[aria-label="Returns"]').style.display).toBe('block');
+    find('#lidar-returns-all').click();
+    expect(onHiddenReturnsChange).toHaveBeenLastCalledWith([]);
+  });
+
   it('offers first and last returns, both with single ones, in one click', () => {
     const { builder, state, find, onHiddenReturnsChange } = setup({ hasReturnAttributes: true });
     const pressed = (id: string) => find(`#lidar-returns-${id}`).getAttribute('aria-pressed');
@@ -344,6 +406,30 @@ describe('panel', () => {
 
     checkbox.click();
     expect(onIsolationDistanceChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it.each([2, 37.5, 150])('keeps an isolation distance of %d m the slider cannot show', (distance) => {
+    const onIsolationDistanceChange = vi.fn();
+    const state = new LidarControl().getState();
+    const builder = new PanelBuilder(
+      { onIsolationDistanceChange } as unknown as PanelBuilderCallbacks,
+      state
+    );
+    document.body.replaceChildren(builder.build());
+    builder.updateState({ ...state, isolationDistance: distance });
+    expect(document.body.textContent).toContain(`almost no others within ${distance} m`);
+    const slider = document
+      .querySelector('#lidar-isolation-checkbox')!
+      .closest('.lidar-control-group')!
+      .querySelector('input[type="range"]')!;
+    const value = slider.closest('.lidar-control-group')!.querySelector('.lidar-control-value')!;
+    expect(value.textContent).toBe(String(distance));
+
+    const checkbox = document.querySelector<HTMLInputElement>('#lidar-isolation-checkbox')!;
+    checkbox.click();
+    builder.updateState(state);
+    checkbox.click();
+    expect(onIsolationDistanceChange).toHaveBeenLastCalledWith(distance);
   });
 
   it('groups the filters in a section that collapses and counts those on', () => {

@@ -19,6 +19,7 @@ import {
   getSchemeFilterValues,
 } from '../colorizers/ColorScheme';
 import { computePercentileBounds } from '../utils/helpers';
+import { forgetIsolatedPoints } from '../utils/isolated-points';
 import { createPointFilter, hasOverlapFlag, hasReturnAttributes } from '../utils/point-filters';
 
 // Web Mercator ground resolution at zoom 0 (meters/pixel at the equator) for a 512px tile.
@@ -225,6 +226,7 @@ export class PointCloudManager {
    * @param data - Updated point cloud data
    */
   updatePointCloud(id: string, data: PointCloudData): void {
+    forgetIsolatedPoints(data);
     const existing = this._pointClouds.get(id);
 
     if (!data.positions || data.pointCount === 0) {
@@ -377,6 +379,7 @@ export class PointCloudManager {
   updateGroupMember(groupId: string, memberId: string, data: PointCloudData): void {
     const group = this._groups.get(groupId);
     if (!group) return;
+    forgetIsolatedPoints(data);
     const existing = this._pointClouds.get(memberId);
     group.members.add(memberId);
     this._groupOf.set(memberId, groupId);
@@ -901,6 +904,7 @@ export class PointCloudManager {
    * layers. Call after editing point attributes (e.g. classifications) in place.
    */
   refreshColors(): void {
+    for (const { data } of this._pointClouds.values()) forgetIsolatedPoints(data);
     this.updateStyle({ hiddenClassifications: this._options.hiddenClassifications ?? new Set() });
   }
 

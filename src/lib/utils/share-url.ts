@@ -11,6 +11,8 @@ import { normalizeIsolationDistance, normalizeReturnGroups } from './point-filte
 export const LIDAR_SHARE_PARAM = 'lidar';
 export const LIDAR_SHARE_VERSION = 1;
 const LEGACY_URL_PARAM = 'url';
+/** Settings that make a URL a share only next to a source, as they came after encoded shares. */
+const FILTER_SHARE_PARAMS = ['hiddenReturns', 'noOverlap', 'noNoise', 'isolation'];
 const FLAT_SHARE_PARAMS = [
   'url',
   'lon',
@@ -36,10 +38,7 @@ const FLAT_SHARE_PARAMS = [
   'zoffEnabled',
   'terrain',
   'hidden',
-  'hiddenReturns',
-  'noOverlap',
-  'noNoise',
-  'isolation',
+  ...FILTER_SHARE_PARAMS,
 ];
 
 export interface LidarShareMapState {
@@ -398,7 +397,13 @@ function parseColorScheme(value: string | null): ColorScheme {
 }
 
 function hasFlatLidarShareParams(params: URLSearchParams): boolean {
-  return FLAT_SHARE_PARAMS.some((param) => param !== LEGACY_URL_PARAM && params.has(param));
+  const filtersCount = params.has(LEGACY_URL_PARAM) && !params.has(LIDAR_SHARE_PARAM);
+  return FLAT_SHARE_PARAMS.some(
+    (param) =>
+      param !== LEGACY_URL_PARAM &&
+      params.has(param) &&
+      (filtersCount || !FILTER_SHARE_PARAMS.includes(param))
+  );
 }
 
 function parseFlatLidarSharePayload(params: URLSearchParams): LidarSharePayload | null {
@@ -422,6 +427,7 @@ function parseFlatLidarSharePayload(params: URLSearchParams): LidarSharePayload 
   const zOffset = parseQueryNumber(params.get('zoff')) ?? 0;
   const hiddenClassifications = (params.get('hidden') ?? '')
     .split(',')
+    .filter((value) => value.trim() !== '') // Number('') is class 0
     .map((value) => Number(value))
     .filter((value) => Number.isFinite(value));
 
