@@ -37,6 +37,8 @@ export default defineConfig({
     ],
   },
   assetsInclude: ['**/*.wasm'],
+  // Pre-bundling leaves out the worker file MapLibre loads by URL, so maps never finish loading
+  optimizeDeps: { exclude: ['maplibre-gl'] },
   build: {
     lib: {
       entry: {
