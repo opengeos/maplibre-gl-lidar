@@ -3,6 +3,7 @@ import { cleanup, render } from '@testing-library/react';
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import { LidarControl } from '../src/lib/core/LidarControl';
 import { LidarControlReact } from '../src/lib/core/LidarControlReact';
+import type { ReturnGroup } from '../src/lib/core/types';
 import { PointCloudLoader } from '../src/lib/loaders/PointCloudLoader';
 import { PointCloudManager } from '../src/lib/layers/PointCloudManager';
 
@@ -37,6 +38,27 @@ describe('LidarControlReact', () => {
 
     rerender(element(null));
     expect(control.getState().filterRange).toBeNull();
+  });
+
+  it('applies return and overlap filter changes after mounting', () => {
+    let control!: LidarControl;
+    const element = (filters: { hiddenReturns?: ReturnGroup[]; excludeOverlap?: boolean; excludeNoise?: boolean; isolationDistance?: number }) => (
+      <LidarControlReact map={map} {...filters} onControlReady={(ready) => (control = ready)} />
+    );
+    const { rerender } = render(element({ hiddenReturns: ['first'] }));
+    expect(control.getHiddenReturns()).toEqual(['first']);
+
+    rerender(element({ hiddenReturns: ['last'], excludeOverlap: true, excludeNoise: true, isolationDistance: 30 }));
+    expect(control.getHiddenReturns()).toEqual(['last']);
+    expect(control.getExcludeOverlap()).toBe(true);
+    expect(control.getExcludeNoise()).toBe(true);
+    expect(control.getIsolationDistance()).toBe(30);
+
+    rerender(element({}));
+    expect(control.getHiddenReturns()).toEqual([]);
+    expect(control.getExcludeOverlap()).toBe(false);
+    expect(control.getExcludeNoise()).toBe(false);
+    expect(control.getIsolationDistance()).toBeNull();
   });
 
   it('does not reapply an equal custom color scheme', () => {

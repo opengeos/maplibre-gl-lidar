@@ -5,6 +5,7 @@ import type {
   LidarSampleDataset,
   LidarState,
   PointCloudInfo,
+  ReturnGroup,
 } from '../core/types';
 import { FileInput } from './FileInput';
 import { RangeSlider } from './RangeSlider';
@@ -12,7 +13,9 @@ import { DualRangeSlider } from './DualRangeSlider';
 import { ClassificationLegend } from './ClassificationLegend';
 import { Colorbar } from './Colorbar';
 import { PercentileRangeControl } from './PercentileRangeControl';
-import { formatNumber, getAdaptiveRangeStep } from '../utils/helpers';
+import { debounce, formatNumber, getAdaptiveRangeStep } from '../utils/helpers';
+import { DEFAULT_ISOLATION_DISTANCE } from '../utils/isolated-points';
+import { NOISE_CLASSES, OVERLAP_CLASS, RETURN_GROUPS } from '../utils/point-filters';
 import { COLORMAP_LABELS, COLORMAP_NAMES } from '../colorizers/Colormaps';
 import {
   colorSchemeToDomainKey,
@@ -21,6 +24,35 @@ import {
   getCustomColorRamp,
   isGradientColorScheme,
 } from '../colorizers/ColorScheme';
+
+/** Labels of the return filter's checkboxes. */
+const RETURN_GROUP_LABELS: Record<ReturnGroup, string> = {
+  single: 'Single (only return)',
+  first: 'First of many',
+  intermediate: 'Intermediate',
+  last: 'Last of many',
+};
+
+/**
+ * One-click choices for the return filter. "Last returns" usually means the
+ * final return of every pulse, which includes the only return of a pulse with
+ * one; PDAL's `last` group, like ours, does not.
+ */
+const RETURN_PRESETS: { id: string; label: string; title: string; hidden: ReturnGroup[] }[] = [
+  { id: 'all', label: 'All', title: 'Every return', hidden: [] },
+  {
+    id: 'first',
+    label: 'First returns',
+    title: "Each pulse's first return: single + first of many (canopy, roofs)",
+    hidden: ['intermediate', 'last'],
+  },
+  {
+    id: 'last',
+    label: 'Last returns',
+    title: "Each pulse's last return: single + last of many (closest to ground)",
+    hidden: ['first', 'intermediate'],
+  },
+];
 
 /**
  * Callbacks for panel interactions
@@ -36,6 +68,10 @@ export interface PanelBuilderCallbacks {
   onUsePercentileChange: (usePercentile: boolean) => void;
   onElevationRangeChange: (range: [number, number] | null) => void;
   onFilterRangeChange: (range: [number, number] | null) => void;
+  onHiddenReturnsChange: (hidden: ReturnGroup[]) => void;
+  onExcludeOverlapChange: (exclude: boolean) => void;
+  onExcludeNoiseChange: (exclude: boolean) => void;
+  onIsolationDistanceChange: (distance: number | null) => void;
   onPickableChange: (pickable: boolean) => void;
   onZOffsetEnabledChange: (enabled: boolean) => void;
   onZOffsetChange: (offset: number) => void;
@@ -48,6 +84,14 @@ export interface PanelBuilderCallbacks {
   onShowMetadata?: (id: string) => void;
   onCrossSectionPanel?: () => HTMLElement | null;
   onShareUrl?: () => string;
+}
+
+/** A panel section that can be collapsed to its header. */
+interface CollapsibleSection {
+  section: HTMLElement;
+  body: HTMLElement;
+  titleElement: HTMLElement;
+  setExpanded: (expanded: boolean) => void;
 }
 
 /**
@@ -90,6 +134,17 @@ export class PanelBuilder {
   private _filterCheckbox?: HTMLInputElement;
   private _filterSliderContainer?: HTMLElement;
   private _filterRangeContainer?: HTMLElement;
+  private _returnFilterContainer?: HTMLElement;
+  private _returnCheckboxes = new Map<ReturnGroup, HTMLInputElement>();
+  private _returnPresetButtons: HTMLButtonElement[] = [];
+  private _returnFilterNotice?: HTMLElement;
+  private _overlapFilter?: { container: HTMLElement; checkbox: HTMLInputElement };
+  private _noiseFilter?: { container: HTMLElement; checkbox: HTMLInputElement };
+  private _isolationCheckbox?: HTMLInputElement;
+  private _isolationSlider?: RangeSlider;
+  private _shownIsolationDistance: number | null = null;
+  private _isolationSliderContainer?: HTMLElement;
+  private _isolationHint?: HTMLElement;
   private _zOffsetCheckbox?: HTMLInputElement;
   private _zOffsetSlider?: RangeSlider;
   private _zOffsetSliderContainer?: HTMLElement;
@@ -98,6 +153,9 @@ export class PanelBuilder {
   private _errorMessage?: HTMLElement;
   private _classificationLegend?: ClassificationLegend;
   private _classificationLegendContainer?: HTMLElement;
+  /** Whether the class list was last shown as the legend */
+  private _classesAreLegend = false;
+  private _filtersSection?: CollapsibleSection;
   private _shareFeedbackTimeout?: ReturnType<typeof setTimeout>;
 
   constructor(
@@ -134,6 +192,9 @@ export class PanelBuilder {
 
     // Styling section
     content.appendChild(this._buildStylingSection());
+
+    // Filters section
+    content.appendChild(this._buildFiltersSection());
 
     // Point clouds list
     content.appendChild(this._buildPointCloudsList());
@@ -302,6 +363,11 @@ export class PanelBuilder {
         this._filterSlider.setRange(bounds.min, bounds.max);
       }
     }
+
+    this._updateReturnFilter();
+    this._updateExcludeFilters();
+    this._updateIsolationFilter();
+    this.updateFilterCount(state);
 
     // Update classification legend
     if (this._classificationLegend && state.availableClassifications) {
@@ -533,9 +599,6 @@ export class PanelBuilder {
     // Colorbar (shown only for elevation and intensity)
     section.appendChild(this._buildColorbar());
 
-    // Classification legend (shown only when classification scheme is selected)
-    section.appendChild(this._buildClassificationLegend());
-
     // Color range control (replaces percentile checkbox)
     section.appendChild(this._buildColorRangeControl());
 
@@ -570,16 +633,60 @@ export class PanelBuilder {
     // Pickable checkbox
     section.appendChild(this._buildPickableCheckbox());
 
-    // Elevation filter (collapsible)
-    section.appendChild(this._buildElevationFilter());
-
-    // Range filter on the "Color By" attribute (collapsible)
-    section.appendChild(this._buildFilterRangeControl());
-
     // Z offset control (collapsible)
     section.appendChild(this._buildZOffsetControl());
 
     return section;
+  }
+
+  /**
+   * Builds the collapsible section holding every filter. They all apply
+   * whatever the points are colored by, except the range filter, which is on
+   * the "Color By" value.
+   */
+  private _buildFiltersSection(): HTMLElement {
+    this._filtersSection = this._buildCollapsibleSection('Filters', true);
+    const { section, body } = this._filtersSection;
+    section.classList.add('lidar-filters-section');
+
+    // Elevation filter (collapsible)
+    body.appendChild(this._buildElevationFilter());
+
+    // Range filter on the "Color By" attribute (collapsible)
+    body.appendChild(this._buildFilterRangeControl());
+
+    // Classes, which double as the legend when coloring by classification
+    body.appendChild(this._buildClassificationLegend());
+
+    // Returns (shown only for data that has them)
+    body.appendChild(this._buildReturnFilter());
+
+    // Overlap, noise and isolated points
+    body.appendChild(this._buildHideFilters());
+
+    this._updateClassLegend(this._state.colorScheme);
+    this.updateFilterCount(this._state);
+    return section;
+  }
+
+  /**
+   * Shows how many filters are on in the section's header, so that they are
+   * noticed while it is collapsed.
+   *
+   * @param state - Current state
+   */
+  updateFilterCount(state: LidarState): void {
+    if (!this._filtersSection) return;
+    const count = [
+      state.elevationRange !== null,
+      state.filterRange !== null && this._hasRangeFilter(state.colorScheme),
+      state.hiddenClassifications.size > 0,
+      state.hiddenReturns.size > 0,
+      state.excludeOverlap,
+      state.excludeNoise,
+      state.isolationDistance !== null,
+    ].filter(Boolean).length;
+    this._filtersSection.titleElement.textContent = count > 0 ? `Filters (${count} on)` : 'Filters';
   }
 
   /**
@@ -787,6 +894,242 @@ export class PanelBuilder {
     });
 
     return group;
+  }
+
+  /**
+   * Builds the return filter: buttons for the usual combinations, and a
+   * checkbox per return group, checked while shown.
+   */
+  private _buildReturnFilter(): HTMLElement {
+    const group = document.createElement('div');
+    group.className = 'lidar-control-group';
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Returns');
+    this._returnFilterContainer = group;
+
+    const title = document.createElement('div');
+    title.className = 'lidar-control-label';
+    title.textContent = 'Returns';
+    group.appendChild(title);
+
+    const presets = document.createElement('div');
+    presets.className = 'lidar-return-presets';
+    this._returnPresetButtons = RETURN_PRESETS.map(({ id, label, title: tooltip, hidden }) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.id = `lidar-returns-${id}`;
+      button.className = 'lidar-return-preset-btn';
+      button.textContent = label;
+      button.title = tooltip;
+      button.addEventListener('click', () => this._callbacks.onHiddenReturnsChange([...hidden]));
+      return button;
+    });
+    presets.append(...this._returnPresetButtons);
+    group.appendChild(presets);
+
+    const grid = document.createElement('div');
+    grid.className = 'lidar-filter-grid';
+    group.appendChild(grid);
+
+    for (const returnGroup of RETURN_GROUPS) {
+      const item = document.createElement('div');
+      item.className = 'lidar-classification-legend-item';
+
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.id = `lidar-return-${returnGroup}`;
+      checkbox.addEventListener('change', () => {
+        const hidden = new Set(this._state.hiddenReturns);
+        if (checkbox.checked) hidden.delete(returnGroup);
+        else hidden.add(returnGroup);
+        this._callbacks.onHiddenReturnsChange([...hidden]);
+      });
+      this._returnCheckboxes.set(returnGroup, checkbox);
+
+      const label = document.createElement('label');
+      label.className = 'lidar-classification-label';
+      label.htmlFor = checkbox.id;
+      label.textContent = RETURN_GROUP_LABELS[returnGroup];
+
+      item.appendChild(checkbox);
+      item.appendChild(label);
+      grid.appendChild(item);
+    }
+
+    const notice = document.createElement('div');
+    notice.className = 'lidar-return-filter-notice';
+    notice.setAttribute('role', 'status');
+    notice.textContent = 'Points without a valid return number are also hidden.';
+    this._returnFilterNotice = notice;
+    group.appendChild(notice);
+
+    this._updateReturnFilter();
+    return group;
+  }
+
+  /** Reflects the state in the return filter. */
+  private _updateReturnFilter(): void {
+    const { hiddenReturns, hasReturnAttributes } = this._state;
+    for (const [group, checkbox] of this._returnCheckboxes) {
+      checkbox.checked = !hiddenReturns.has(group);
+    }
+    this._returnPresetButtons.forEach((button, i) => {
+      const { hidden } = RETURN_PRESETS[i];
+      const active =
+        hidden.length === hiddenReturns.size && hidden.every((group) => hiddenReturns.has(group));
+      button.setAttribute('aria-pressed', String(active));
+    });
+    if (this._returnFilterNotice) {
+      this._returnFilterNotice.style.display = hiddenReturns.size > 0 ? 'block' : 'none';
+    }
+    if (this._returnFilterContainer) {
+      this._returnFilterContainer.style.display = hasReturnAttributes ? 'block' : 'none';
+    }
+  }
+
+  /**
+   * Builds the row of checkboxes that each hide a kind of point. Overlap and
+   * noise are shown only for data that has them.
+   */
+  private _buildHideFilters(): HTMLElement {
+    const group = document.createElement('div');
+    group.className = 'lidar-control-group';
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Hide');
+
+    const title = document.createElement('div');
+    title.className = 'lidar-control-label';
+    title.textContent = 'Hide';
+
+    const row = document.createElement('div');
+    row.className = 'lidar-filter-grid lidar-filter-grid-narrow';
+    this._overlapFilter = this._buildExcludeFilter(
+      'lidar-exclude-overlap-checkbox',
+      'Overlap',
+      'Hides points flagged as flight line overlap or in class 12',
+      (exclude) => this._callbacks.onExcludeOverlapChange(exclude)
+    );
+    this._noiseFilter = this._buildExcludeFilter(
+      'lidar-exclude-noise-checkbox',
+      'Noise',
+      'Hides points classified as noise (classes 7 and 18)',
+      (exclude) => this._callbacks.onExcludeNoiseChange(exclude)
+    );
+    const isolation = this._buildIsolationFilter();
+    row.append(this._overlapFilter.container, this._noiseFilter.container, isolation.toggle);
+    this._updateExcludeFilters();
+
+    group.append(title, row, isolation.settings);
+    return group;
+  }
+
+  /**
+   * Builds a checkbox that leaves out a kind of point.
+   */
+  private _buildExcludeFilter(
+    id: string,
+    text: string,
+    tooltip: string,
+    onChange: (exclude: boolean) => void
+  ): { container: HTMLElement; checkbox: HTMLInputElement } {
+    const container = document.createElement('div');
+    container.className = 'lidar-filter-toggle';
+    container.title = tooltip;
+
+    const item = document.createElement('div');
+    item.className = 'lidar-classification-legend-item';
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.id = id;
+    checkbox.addEventListener('change', () => onChange(checkbox.checked));
+
+    const label = document.createElement('label');
+    label.className = 'lidar-classification-label';
+    label.htmlFor = id;
+    label.textContent = text;
+
+    item.append(checkbox, label);
+    container.appendChild(item);
+    return { container, checkbox };
+  }
+
+  /**
+   * Builds the isolated point filter: a checkbox, and a distance slider while on.
+   */
+  private _buildIsolationFilter(): { toggle: HTMLElement; settings: HTMLElement } {
+    const { container, checkbox } = this._buildExcludeFilter(
+      'lidar-isolation-checkbox',
+      'Isolated points',
+      'Hides stray points with almost nothing around them. Can also hide thin features such as wires.',
+      (exclude) => {
+        const distance = this._isolationSlider?.getValue() ?? DEFAULT_ISOLATION_DISTANCE;
+        this._callbacks.onIsolationDistanceChange(exclude ? distance : null);
+      }
+    );
+    this._isolationCheckbox = checkbox;
+
+    // Debounced, as every distance searches all points again
+    const applyDistance = debounce(() => {
+      const distance = this._isolationSlider?.getValue();
+      if (checkbox.checked && distance) this._callbacks.onIsolationDistanceChange(distance);
+    }, 200);
+    this._isolationSlider = new RangeSlider({
+      label: 'Neighbor distance (m)',
+      min: 5,
+      max: 100,
+      step: 5,
+      value: this._state.isolationDistance ?? DEFAULT_ISOLATION_DISTANCE,
+      onChange: () => {
+        this._updateIsolationHint();
+        applyDistance();
+      },
+    });
+    this._isolationHint = document.createElement('div');
+    this._isolationHint.className = 'lidar-return-filter-notice';
+    this._isolationSliderContainer = document.createElement('div');
+    this._isolationSliderContainer.append(this._isolationSlider.render(), this._isolationHint);
+
+    this._updateIsolationFilter();
+    return { toggle: container, settings: this._isolationSliderContainer };
+  }
+
+  /** Reflects the state in the isolated point filter. */
+  private _updateIsolationFilter(): void {
+    const { isolationDistance } = this._state;
+    if (this._isolationCheckbox) this._isolationCheckbox.checked = isolationDistance !== null;
+    if (this._isolationSliderContainer) {
+      this._isolationSliderContainer.style.display = isolationDistance !== null ? 'block' : 'none';
+    }
+    // Only when changed elsewhere, so that other updates do not undo a drag in progress
+    if (isolationDistance !== null && isolationDistance !== this._shownIsolationDistance) {
+      this._isolationSlider?.setValue(isolationDistance);
+    }
+    this._shownIsolationDistance = isolationDistance;
+    this._updateIsolationHint();
+  }
+
+  /** Says in words what the isolated point filter's slider is set to. */
+  private _updateIsolationHint(): void {
+    if (!this._isolationHint || !this._isolationSlider) return;
+    const distance = this._isolationSlider.getValue();
+    this._isolationHint.textContent = `Hides points with almost no others within ${distance} m.`;
+  }
+
+  /**
+   * Reflects the state in the overlap and noise filters. An active filter stays
+   * on offer even when no loaded data has such points, so it can be turned off.
+   */
+  private _updateExcludeFilters(): void {
+    const { excludeOverlap, excludeNoise, hasOverlapFlag, availableClassifications } = this._state;
+    const hasClass = (code: number) => availableClassifications?.has(code) ?? false;
+    const update = (filter: typeof this._overlapFilter, active: boolean, available: boolean) => {
+      if (!filter) return;
+      filter.checkbox.checked = active;
+      filter.container.style.display = active || available ? 'block' : 'none';
+    };
+    update(this._overlapFilter, excludeOverlap, hasOverlapFlag || hasClass(OVERLAP_CLASS));
+    update(this._noiseFilter, excludeNoise, NOISE_CLASSES.some(hasClass));
   }
 
   /**
@@ -1123,11 +1466,23 @@ export class PanelBuilder {
       this._percentileGroup.style.display = 'none'; // Hide legacy control
     }
 
-    // Show/hide classification legend
+    this._updateClassLegend(colorScheme);
+  }
+
+  /**
+   * Shows the class list for data that has classes. Its color swatches only
+   * show while coloring by classification; switching to that opens the filters
+   * section, as the list is then the legend.
+   */
+  private _updateClassLegend(colorScheme: ColorScheme): void {
+    const isLegend = colorScheme === 'classification';
     if (this._classificationLegendContainer) {
-      this._classificationLegendContainer.style.display =
-        colorScheme === 'classification' ? 'block' : 'none';
+      const hasClasses = (this._state.availableClassifications?.size ?? 0) > 0;
+      this._classificationLegendContainer.style.display = isLegend || hasClasses ? 'block' : 'none';
+      this._classificationLegendContainer.classList.toggle('lidar-classes-uncolored', !isLegend);
     }
+    if (isLegend && !this._classesAreLegend) this._filtersSection?.setExpanded(true);
+    this._classesAreLegend = isLegend;
   }
 
   /**
@@ -1138,8 +1493,10 @@ export class PanelBuilder {
     container.className = 'lidar-control-group';
     this._classificationLegendContainer = container;
 
-    // Set initial visibility based on current color scheme
-    container.style.display = this._state.colorScheme === 'classification' ? 'block' : 'none';
+    const title = document.createElement('div');
+    title.className = 'lidar-control-label';
+    title.textContent = 'Classes';
+    container.appendChild(title);
 
     // Create the legend component
     this._classificationLegend = new ClassificationLegend({
@@ -1417,33 +1774,50 @@ export class PanelBuilder {
     const panel = this._callbacks.onCrossSectionPanel();
     if (!panel) return null;
 
+    const { section, body } = this._buildCollapsibleSection('Cross-Section');
+    section.classList.add('lidar-crosssection-section');
+    body.appendChild(panel);
+    return section;
+  }
+
+  /**
+   * Builds a section whose header shows or hides its body.
+   */
+  private _buildCollapsibleSection(title: string, startExpanded = false): CollapsibleSection {
     const section = document.createElement('div');
-    section.className = 'lidar-control-section lidar-crosssection-section';
+    section.className = 'lidar-control-section';
 
     const header = document.createElement('div');
     header.className = 'lidar-control-section-header lidar-section-collapsible';
-    header.innerHTML = '<span class="lidar-section-toggle">▶</span> Cross-Section';
+    header.setAttribute('role', 'button');
+    header.tabIndex = 0;
     header.style.cursor = 'pointer';
+
+    const toggle = document.createElement('span');
+    toggle.className = 'lidar-section-toggle';
+    toggle.setAttribute('aria-hidden', 'true');
+    const titleElement = document.createElement('span');
+    titleElement.textContent = title;
+    header.append(toggle, titleElement);
 
     const body = document.createElement('div');
     body.className = 'lidar-section-body';
-    body.style.display = 'none';
-    body.appendChild(panel);
 
-    header.addEventListener('click', () => {
-      const toggle = header.querySelector('.lidar-section-toggle');
-      if (body.style.display === 'none') {
-        body.style.display = 'block';
-        if (toggle) toggle.textContent = '▼';
-      } else {
-        body.style.display = 'none';
-        if (toggle) toggle.textContent = '▶';
-      }
+    const setExpanded = (expanded: boolean) => {
+      body.style.display = expanded ? 'block' : 'none';
+      toggle.textContent = expanded ? '▼' : '▶';
+      header.setAttribute('aria-expanded', String(expanded));
+    };
+    setExpanded(startExpanded);
+    const flip = () => setExpanded(body.style.display === 'none');
+    header.addEventListener('click', flip);
+    header.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      flip();
     });
 
-    section.appendChild(header);
-    section.appendChild(body);
-
-    return section;
+    section.append(header, body);
+    return { section, body, titleElement, setExpanded };
   }
 }

@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react';
-import type { LidarState, ColorScheme } from '../core/types';
+import type { LidarState, ColorScheme, ReturnGroup } from '../core/types';
 
 /**
  * Default initial state for the LiDAR control
@@ -23,6 +23,10 @@ const DEFAULT_STATE: LidarState = {
   usePercentile: true,
   elevationRange: null,
   filterRange: null,
+  hiddenReturns: new Set(),
+  excludeOverlap: false,
+  excludeNoise: false,
+  isolationDistance: null,
   pointBudget: 1000000,
   pickable: false,
   loading: false,
@@ -131,6 +135,35 @@ export function useLidarState(initialState?: Partial<LidarState>) {
   }, []);
 
   /**
+   * Sets the return groups to leave out
+   */
+  const setHiddenReturns = useCallback((groups: Iterable<ReturnGroup>) => {
+    const hiddenReturns = new Set(groups);
+    setState((prev) => ({ ...prev, hiddenReturns }));
+  }, []);
+
+  /**
+   * Sets whether overlap points are left out
+   */
+  const setExcludeOverlap = useCallback((excludeOverlap: boolean) => {
+    setState((prev) => ({ ...prev, excludeOverlap }));
+  }, []);
+
+  /**
+   * Sets whether noise points are left out
+   */
+  const setExcludeNoise = useCallback((excludeNoise: boolean) => {
+    setState((prev) => ({ ...prev, excludeNoise }));
+  }, []);
+
+  /**
+   * Sets the distance of the isolated point filter
+   */
+  const setIsolationDistance = useCallback((isolationDistance: number | null) => {
+    setState((prev) => ({ ...prev, isolationDistance }));
+  }, []);
+
+  /**
    * Sets the point budget
    */
   const setPointBudget = useCallback((pointBudget: number) => {
@@ -183,6 +216,10 @@ export function useLidarState(initialState?: Partial<LidarState>) {
     setUsePercentile,
     setElevationRange,
     setFilterRange,
+    setHiddenReturns,
+    setExcludeOverlap,
+    setExcludeNoise,
+    setIsolationDistance,
     setPointBudget,
     setZOffsetEnabled,
     setZOffset,

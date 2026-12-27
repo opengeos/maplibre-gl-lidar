@@ -152,5 +152,38 @@ export function LidarControlReact({
     }
   }, [filterRangeKey]);
 
+  // Apply the return, overlap, noise and isolated point filters when the props themselves change
+  const hiddenReturnsKey = JSON.stringify(options.hiddenReturns ?? []);
+  const appliedHiddenReturnsKey = useRef(hiddenReturnsKey);
+  useEffect(() => {
+    if (hiddenReturnsKey === appliedHiddenReturnsKey.current) return;
+    appliedHiddenReturnsKey.current = hiddenReturnsKey;
+    controlRef.current?.setHiddenReturns(options.hiddenReturns ?? []);
+  }, [hiddenReturnsKey]);
+
+  const excludeOverlap = options.excludeOverlap ?? false;
+  const appliedExcludeOverlap = useRef(excludeOverlap);
+  useEffect(() => {
+    if (excludeOverlap === appliedExcludeOverlap.current) return;
+    appliedExcludeOverlap.current = excludeOverlap;
+    controlRef.current?.setExcludeOverlap(excludeOverlap);
+  }, [excludeOverlap]);
+
+  const excludeNoise = options.excludeNoise ?? false;
+  const appliedExcludeNoise = useRef(excludeNoise);
+  useEffect(() => {
+    if (excludeNoise === appliedExcludeNoise.current) return;
+    appliedExcludeNoise.current = excludeNoise;
+    controlRef.current?.setExcludeNoise(excludeNoise);
+  }, [excludeNoise]);
+
+  const isolationDistance = options.isolationDistance ?? null;
+  const appliedIsolationDistance = useRef(isolationDistance);
+  useEffect(() => {
+    if (isolationDistance === appliedIsolationDistance.current) return;
+    appliedIsolationDistance.current = isolationDistance;
+    controlRef.current?.setIsolationDistance(isolationDistance);
+  }, [isolationDistance]);
+
   return null;
 }
