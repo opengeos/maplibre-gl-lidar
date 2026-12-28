@@ -970,9 +970,13 @@ export class PanelBuilder {
     return group;
   }
 
-  /** Drops changes not applied yet. Call when the panel is removed. */
-  dispose(): void {
+  /**
+   * Drops an isolation distance picked on the slider but not applied yet. The
+   * next state update shows the one in effect again.
+   */
+  cancelIsolationChange(): void {
     clearTimeout(this._isolationTimer);
+    this._shownIsolationDistance = null;
   }
 
   /** Reflects the state in the return filter. */

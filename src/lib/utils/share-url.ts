@@ -11,7 +11,7 @@ import { normalizeIsolationDistance, normalizeReturnGroups } from './point-filte
 export const LIDAR_SHARE_PARAM = 'lidar';
 export const LIDAR_SHARE_VERSION = 1;
 const LEGACY_URL_PARAM = 'url';
-/** Settings that make a URL a share only next to a source, as they came after encoded shares. */
+/** Settings that do not make a URL a share by themselves, only next to others. */
 const FILTER_SHARE_PARAMS = ['hiddenReturns', 'noOverlap', 'noNoise', 'isolation'];
 const FLAT_SHARE_PARAMS = [
   'url',
@@ -397,13 +397,11 @@ function parseColorScheme(value: string | null): ColorScheme {
 }
 
 function hasFlatLidarShareParams(params: URLSearchParams): boolean {
-  const hasSource = params.getAll(LEGACY_URL_PARAM).some((source) => source.trim() !== '');
-  const filtersCount = hasSource && !params.has(LIDAR_SHARE_PARAM);
   return FLAT_SHARE_PARAMS.some(
     (param) =>
       param !== LEGACY_URL_PARAM &&
-      params.has(param) &&
-      (filtersCount || !FILTER_SHARE_PARAMS.includes(param))
+      !FILTER_SHARE_PARAMS.includes(param) &&
+      params.has(param)
   );
 }
 

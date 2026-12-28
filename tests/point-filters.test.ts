@@ -417,7 +417,7 @@ describe('panel', () => {
     expect(onIsolationDistanceChange).toHaveBeenLastCalledWith(null);
   });
 
-  it('drops a pending isolation distance when the control is removed', () => {
+  it('drops a pending isolation distance when one is set or the control is removed', () => {
     vi.useFakeTimers();
     try {
       const control = new LidarControl({ isolationDistance: 20 });
@@ -436,6 +436,19 @@ describe('panel', () => {
         .closest('.lidar-control-group')!
         .querySelector<HTMLInputElement>('input[type="range"]')!;
       slider.value = '50';
+      slider.dispatchEvent(new Event('input'));
+      control.setIsolationDistance(20);
+      vi.advanceTimersByTime(1000);
+      expect(control.getIsolationDistance()).toBe(20);
+      expect(slider.value).toBe('20');
+      expect(document.body.textContent).toContain('almost no others within 20 m');
+
+      slider.value = '50';
+      slider.dispatchEvent(new Event('input'));
+      vi.advanceTimersByTime(1000);
+      expect(control.getIsolationDistance()).toBe(50);
+
+      slider.value = '60';
       slider.dispatchEvent(new Event('input'));
       control.onRemove();
       control.setIsolationDistance(null);

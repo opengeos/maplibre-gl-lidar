@@ -399,7 +399,7 @@ export class LidarControl implements IControl {
     // Remove button container from control stack
     this._container?.parentNode?.removeChild(this._container);
 
-    this._panelBuilder?.dispose();
+    this._panelBuilder?.cancelIsolationChange();
 
     // Clear references
     this._map = undefined;
@@ -2677,6 +2677,7 @@ export class LidarControl implements IControl {
     const isolationDistance = normalizeIsolationDistance(distance);
     this._state.isolationDistance = isolationDistance;
     this._pointCloudManager?.setIsolationDistance(isolationDistance);
+    this._panelBuilder?.cancelIsolationChange();
     this._panelBuilder?.updateState(this._state);
     this._emit('stylechange');
     this._emit('statechange');

@@ -135,14 +135,12 @@ describe('share URL helpers', () => {
     expect(hidden('size=2&hidden=0,7')).toEqual([0, 7]);
   });
 
-  it('takes a filter setting as a share only next to a source', () => {
-    expect(hasLidarShareParams('https://example.com/?noNoise=1')).toBe(false);
-    expect(parseLidarSharePayloadFromUrl('https://example.com/?noNoise=1')).toBeNull();
-
-    expect(hasLidarShareParams('https://example.com/?url=&noNoise=1')).toBe(false);
-    expect(hasLidarShareParams('https://example.com/?url=%20&noNoise=1')).toBe(false);
-
-    const shared = 'https://example.com/?url=https://example.com/a.laz&noNoise=1';
+  it('takes filter settings as a share only next to other settings', () => {
+    for (const query of ['noNoise=1', 'url=https://example.com/a.laz&noNoise=1&isolation=20']) {
+      expect(hasLidarShareParams(`https://example.com/?${query}`)).toBe(false);
+      expect(parseLidarSharePayloadFromUrl(`https://example.com/?${query}`)).toBeNull();
+    }
+    const shared = 'https://example.com/?url=https://example.com/a.laz&size=2&noNoise=1';
     expect(hasLidarShareParams(shared)).toBe(true);
     expect(parseLidarSharePayloadFromUrl(shared)?.visualization.excludeNoise).toBe(true);
   });
