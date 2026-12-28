@@ -68,7 +68,7 @@ export class ClassificationLegend {
 
     // Legend items list
     const list = document.createElement('div');
-    list.className = 'lidar-classification-legend-list';
+    list.className = 'lidar-classification-legend-list lidar-filter-grid';
     this._listContainer = list;
 
     // Sort classifications by code for consistent ordering
@@ -121,6 +121,7 @@ export class ClassificationLegend {
     label.htmlFor = `lidar-class-${code}`;
     label.className = 'lidar-classification-label';
     label.textContent = getClassificationName(code, this._options.styles);
+    label.title = label.textContent; // Long names are cut off
 
     item.appendChild(checkbox);
     item.appendChild(swatch);
@@ -164,9 +165,20 @@ export class ClassificationLegend {
     hiddenClassifications: Set<number>,
     styles?: ClassificationStyles
   ): void {
+    const unchanged =
+      this._checkboxes.size > 0 &&
+      classifications.length === this._checkboxes.size &&
+      classifications.every((code) => this._checkboxes.has(code)) &&
+      (!styles || styles === this._options.styles);
     this._options.classifications = classifications;
     this._options.hiddenClassifications = hiddenClassifications;
     if (styles) this._options.styles = styles;
+
+    // Keep the elements, and with them the scroll position, focus and any click in progress
+    if (unchanged) {
+      this.updateAll(hiddenClassifications);
+      return;
+    }
 
     // Re-render the list
     if (this._listContainer) {

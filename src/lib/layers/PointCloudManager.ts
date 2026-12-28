@@ -3,15 +3,24 @@ import type { PickingInfo } from '@deck.gl/core';
 import { COORDINATE_SYSTEM } from '@deck.gl/core';
 import type { DeckOverlay } from '../core/DeckOverlay';
 import type { PointCloudData, PointNodeRange } from '../loaders/types';
-import type { ColorScheme, PointCloudBounds, ColormapName, ColorRangeConfig } from '../core/types';
+import type {
+  ColorScheme,
+  PointCloudBounds,
+  ColormapName,
+  ColorRangeConfig,
+  ReturnGroup,
+} from '../core/types';
 import type { PointCloudLayerOptions, PickedPointInfo, PointCloudStyleOverride } from './types';
 import {
   type ColorResult,
   ColorSchemeProcessor,
   getAttributeValues,
+  getAvailableClassifications,
   getSchemeFilterValues,
 } from '../colorizers/ColorScheme';
 import { computePercentileBounds } from '../utils/helpers';
+import { forgetIsolatedPoints } from '../utils/isolated-points';
+import { createPointFilter, hasOverlapFlag, hasReturnAttributes } from '../utils/point-filters';
 
 // Web Mercator ground resolution at zoom 0 (meters/pixel at the equator) for a 512px tile.
 const WEB_MERCATOR_METERS_PER_PIXEL_AT_ZOOM_0 = 78271.51696402048;
@@ -103,6 +112,10 @@ export class PointCloudManager {
       colorRange: options.colorRange,
       elevationRange: options.elevationRange ?? null,
       filterRange: options.filterRange ?? null,
+      hiddenReturns: options.hiddenReturns,
+      excludeOverlap: options.excludeOverlap ?? false,
+      excludeNoise: options.excludeNoise ?? false,
+      isolationDistance: options.isolationDistance ?? null,
       pickable: options.pickable ?? false,
       zOffset: options.zOffset ?? 0,
       classificationStyles: options.classificationStyles,
@@ -213,6 +226,7 @@ export class PointCloudManager {
    * @param data - Updated point cloud data
    */
   updatePointCloud(id: string, data: PointCloudData): void {
+    forgetIsolatedPoints(data);
     const existing = this._pointClouds.get(id);
 
     if (!data.positions || data.pointCount === 0) {
@@ -365,6 +379,7 @@ export class PointCloudManager {
   updateGroupMember(groupId: string, memberId: string, data: PointCloudData): void {
     const group = this._groups.get(groupId);
     if (!group) return;
+    forgetIsolatedPoints(data);
     const existing = this._pointClouds.get(memberId);
     group.members.add(memberId);
     this._groupOf.set(memberId, groupId);
@@ -638,6 +653,69 @@ export class PointCloudManager {
   }
 
   /**
+   * Sets the return filter.
+   *
+   * @param hidden - Return groups to leave out
+   */
+  setHiddenReturns(hidden: ReadonlySet<ReturnGroup>): void {
+    this.updateStyle({ hiddenReturns: hidden });
+  }
+
+  /**
+   * Sets whether overlap points are left out.
+   *
+   * @param exclude - Whether to leave out overlap points
+   */
+  setExcludeOverlap(exclude: boolean): void {
+    this.updateStyle({ excludeOverlap: exclude });
+  }
+
+  /**
+   * Sets whether noise points are left out.
+   *
+   * @param exclude - Whether to leave out noise points
+   */
+  setExcludeNoise(exclude: boolean): void {
+    this.updateStyle({ excludeNoise: exclude });
+  }
+
+  /**
+   * Sets the isolated point filter.
+   *
+   * @param distance - Distance in meters within which points need neighbors, or
+   *   null to disable
+   */
+  setIsolationDistance(distance: number | null): void {
+    this.updateStyle({ isolationDistance: distance });
+  }
+
+  /**
+   * Gets the classification codes present in the loaded point clouds.
+   *
+   * @returns Set of classification codes
+   */
+  getAvailableClassifications(): Set<number> {
+    const codes = new Set<number>();
+    for (const { data } of this._pointClouds.values()) {
+      for (const code of getAvailableClassifications(data)) codes.add(code);
+    }
+    return codes;
+  }
+
+  /**
+   * Gets which point attributes the return and overlap filters can use.
+   *
+   * @returns Whether any point cloud has return attributes, and an overlap flag
+   */
+  getFilterAttributes(): { returns: boolean; overlap: boolean } {
+    const clouds = [...this._pointClouds.values()];
+    return {
+      returns: clouds.some((pc) => hasReturnAttributes(pc.data)),
+      overlap: clouds.some((pc) => hasOverlapFlag(pc.data)),
+    };
+  }
+
+  /**
    * Sets whether points are pickable (enables hover/click interactions).
    *
    * @param pickable - Whether points should be pickable
@@ -826,6 +904,7 @@ export class PointCloudManager {
    * layers. Call after editing point attributes (e.g. classifications) in place.
    */
   refreshColors(): void {
+    for (const { data } of this._pointClouds.values()) forgetIsolatedPoints(data);
     this.updateStyle({ hiddenClassifications: this._options.hiddenClassifications ?? new Set() });
   }
 
@@ -942,7 +1021,8 @@ export class PointCloudManager {
    * Creates a deck.gl layer for a point cloud.
    * Chunks large point clouds into multiple layers to avoid WebGL buffer limits.
    * Uses coordinateOrigin + LNGLAT_OFFSETS to maintain Float32 precision.
-   * Applies the elevation filter and color scheme range filter if set.
+   * Applies the elevation, color scheme range, class, return, overlap, noise and
+   * isolated point filters if set.
    */
   private _createLayer(id: string): void {
     const pc = this._pointClouds.get(id);
@@ -972,6 +1052,7 @@ export class PointCloudManager {
     const filterValues = filterRange
       ? getSchemeFilterValues(data, this._options.colorScheme)
       : undefined;
+    const pointFilter = createPointFilter(data, this._options);
     const filteredIndices: number[] = [];
 
     // Indices outside the loaded runs hold no real point.
@@ -992,6 +1073,7 @@ export class PointCloudManager {
         ) {
           continue;
         }
+        if (pointFilter && !pointFilter(i)) continue;
         filteredIndices.push(i);
       }
     }
@@ -1087,6 +1169,11 @@ export class PointCloudManager {
       // Create a unique data fingerprint to force deck.gl to update
       const elevationKey = elevationRange ? `${elevationRange[0]}-${elevationRange[1]}` : 'none';
       const filterKey = filterRange ? `${filterRange[0]}-${filterRange[1]}` : 'none';
+      const classKey = [...(this._options.hiddenClassifications ?? [])].sort().join();
+      const returnKey = [...(this._options.hiddenReturns ?? [])].sort().join();
+      const overlapKey = this._options.excludeOverlap ?? false;
+      const noiseKey = this._options.excludeNoise ?? false;
+      const isolationKey = this._options.isolationDistance ?? 0;
       const zOffsetKey = zOffset;
 
       const layer = new PointCloudLayer({
@@ -1110,8 +1197,8 @@ export class PointCloudManager {
         highlightColor: [255, 255, 0, 200],
         // Force update when these values change
         updateTriggers: {
-          getPosition: [elevationKey, filterKey, zOffsetKey, chunkSize],
-          getColor: [elevationKey, filterKey, chunkSize, colors],
+          getPosition: [elevationKey, filterKey, classKey, returnKey, overlapKey, noiseKey, isolationKey, zOffsetKey, chunkSize],
+          getColor: [elevationKey, filterKey, classKey, returnKey, overlapKey, noiseKey, isolationKey, chunkSize, colors],
         },
       });
 

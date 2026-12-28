@@ -58,6 +58,7 @@ export type {
   CopcLoadingMode,
   ColormapName,
   ColorRangeConfig,
+  ReturnGroup,
   // Metadata types
   DimensionInfo,
   CopcMetadata,
@@ -121,6 +122,8 @@ export {
   parseLidarSharePayloadFromUrl,
   hasLidarShareParams,
 } from './lib/utils';
+export { createPointFilter, getReturnGroup } from './lib/utils/point-filters';
+export type { PointFilterOptions } from './lib/utils/point-filters';
 export { isEptUrl, isCopcUrl, isVpcUrl, isStreamedPointCloudUrl } from './lib/utils/point-cloud-url';
 
 export type {

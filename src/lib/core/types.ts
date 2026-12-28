@@ -261,6 +261,35 @@ export interface LidarControlOptions {
   filterRange?: [number, number] | null;
 
   /**
+   * Return groups to leave out, e.g. `['first', 'intermediate']` to keep each
+   * pulse's final return. While any is hidden, points without a valid return
+   * number are left out too. No effect on point clouds without return attributes.
+   * @default []
+   */
+  hiddenReturns?: ReturnGroup[];
+
+  /**
+   * Whether to leave out overlap points: those with the overlap flag or in class 12
+   * @default false
+   */
+  excludeOverlap?: boolean;
+
+  /**
+   * Whether to leave out noise points: those in class 7 (low) or 18 (high)
+   * @default false
+   */
+  excludeNoise?: boolean;
+
+  /**
+   * Leave out isolated points: those with next to nothing within this many
+   * meters, though there are plenty of points above or below them. Catches strays
+   * the file does not classify as noise, but also thin features such as wires
+   * where few of their points are loaded. `null` for no filter.
+   * @default null
+   */
+  isolationDistance?: number | null;
+
+  /**
    * Whether points are pickable (enables hover/click interactions)
    * @default false
    */
@@ -400,6 +429,12 @@ export interface LidarSampleDataset {
 }
 
 /**
+ * A point's place among its pulse's returns. Every valid return is in exactly
+ * one group: the only return, or the first, last or any other of several.
+ */
+export type ReturnGroup = 'single' | 'first' | 'intermediate' | 'last';
+
+/**
  * Internal state of the LiDAR control
  */
 export interface LidarState {
@@ -426,6 +461,18 @@ export interface LidarState {
   elevationRange: [number, number] | null;
   /** Range filter for the current color scheme, [min, max] or null for no filter */
   filterRange: [number, number] | null;
+  /** Return groups that are left out */
+  hiddenReturns: Set<ReturnGroup>;
+  /** Whether overlap points are left out */
+  excludeOverlap: boolean;
+  /** Whether noise points are left out */
+  excludeNoise: boolean;
+  /** Distance in meters of the isolated point filter, or null for no filter */
+  isolationDistance: number | null;
+  /** Whether a loaded point cloud has the attributes the return filter needs */
+  hasReturnAttributes?: boolean;
+  /** Whether a loaded point cloud has an attribute that flags overlap points */
+  hasOverlapFlag?: boolean;
   pointBudget: number;
   pickable: boolean;
   loading: boolean;

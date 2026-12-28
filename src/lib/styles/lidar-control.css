@@ -1069,6 +1069,75 @@
   font-style: italic;
 }
 
+/* Swatches are only a legend while coloring by classification */
+.lidar-classes-uncolored .lidar-classification-swatch {
+  display: none;
+}
+
+/* Filter checkboxes, in as many columns as fit the panel's width */
+.lidar-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+}
+
+.lidar-filter-grid-narrow {
+  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+}
+
+.lidar-filter-grid .lidar-classification-legend-item {
+  min-width: 0;
+}
+
+.lidar-filter-grid .lidar-classification-legend-item input[type='checkbox'] {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.lidar-filter-grid .lidar-classification-empty {
+  grid-column: 1 / -1;
+}
+
+/* Keep each filter's name next to its checkbox */
+.lidar-filters-section .lidar-control-label-row:has(> input[type='checkbox']) {
+  justify-content: flex-start;
+}
+
+/* Return Filter */
+.lidar-return-presets {
+  display: flex;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+.lidar-control-panel .lidar-return-preset-btn {
+  flex: 1;
+  padding: 4px 6px;
+  font-size: 11px;
+  background-color: var(--lidar-bg-muted);
+  border: 1px solid var(--lidar-border);
+  border-radius: 3px;
+  color: var(--lidar-text);
+  cursor: pointer;
+}
+
+.lidar-control-panel .lidar-return-preset-btn:hover,
+.lidar-control-panel .lidar-return-preset-btn:focus-visible {
+  border-color: var(--lidar-accent);
+}
+
+.lidar-control-panel .lidar-return-preset-btn[aria-pressed='true'] {
+  background-color: var(--lidar-accent);
+  border-color: var(--lidar-accent-border);
+  color: var(--lidar-on-accent);
+}
+
+.lidar-return-filter-notice {
+  padding: 4px 8px;
+  color: var(--lidar-text-muted);
+  font-size: 11px;
+  font-style: italic;
+}
+
 /* Colormap Selector */
 .lidar-colormap-group {
   margin-bottom: 10px;

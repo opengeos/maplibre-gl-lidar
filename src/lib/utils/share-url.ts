@@ -4,11 +4,15 @@ import type {
   ColorScheme,
   ColormapName,
   LidarState,
+  ReturnGroup,
 } from '../core/types';
+import { normalizeIsolationDistance, normalizeReturnGroups } from './point-filters';
 
 export const LIDAR_SHARE_PARAM = 'lidar';
 export const LIDAR_SHARE_VERSION = 1;
 const LEGACY_URL_PARAM = 'url';
+/** Settings that do not make a URL a share by themselves, only next to others. */
+const FILTER_SHARE_PARAMS = ['hiddenReturns', 'noOverlap', 'noNoise', 'isolation'];
 const FLAT_SHARE_PARAMS = [
   'url',
   'lon',
@@ -34,6 +38,7 @@ const FLAT_SHARE_PARAMS = [
   'zoffEnabled',
   'terrain',
   'hidden',
+  ...FILTER_SHARE_PARAMS,
 ];
 
 export interface LidarShareMapState {
@@ -57,6 +62,14 @@ export interface LidarShareVisualization {
   zOffset: number;
   terrainEnabled: boolean;
   hiddenClassifications: number[];
+  /** Absent in payloads created before the return filter existed */
+  hiddenReturns?: ReturnGroup[];
+  /** Absent in payloads created before the overlap filter existed */
+  excludeOverlap?: boolean;
+  /** Absent in payloads created before the noise filter existed */
+  excludeNoise?: boolean;
+  /** Absent in payloads created before the isolated point filter existed */
+  isolationDistance?: number | null;
 }
 
 export interface LidarSharePayload {
@@ -156,7 +169,15 @@ function isVisualization(value: unknown): value is LidarShareVisualization {
     isNumber(value.zOffset) &&
     typeof value.terrainEnabled === 'boolean' &&
     Array.isArray(value.hiddenClassifications) &&
-    value.hiddenClassifications.every(isNumber)
+    value.hiddenClassifications.every(isNumber) &&
+    (value.hiddenReturns === undefined ||
+      (Array.isArray(value.hiddenReturns) &&
+        value.hiddenReturns.every((group) => typeof group === 'string'))) &&
+    (value.excludeOverlap === undefined || typeof value.excludeOverlap === 'boolean') &&
+    (value.excludeNoise === undefined || typeof value.excludeNoise === 'boolean') &&
+    (value.isolationDistance === undefined ||
+      value.isolationDistance === null ||
+      isNumber(value.isolationDistance))
   );
 }
 
@@ -205,6 +226,10 @@ export function createLidarSharePayload(
       zOffset: state.zOffset,
       terrainEnabled: state.terrainEnabled,
       hiddenClassifications: Array.from(state.hiddenClassifications).sort((a, b) => a - b),
+      hiddenReturns: normalizeReturnGroups(state.hiddenReturns),
+      excludeOverlap: state.excludeOverlap,
+      excludeNoise: state.excludeNoise,
+      isolationDistance: state.isolationDistance,
     },
   };
 }
@@ -231,6 +256,10 @@ export function decodeLidarSharePayload(value: string): LidarSharePayload | null
       visualization: {
         ...payload.visualization,
         hiddenClassifications: [...payload.visualization.hiddenClassifications],
+        hiddenReturns: normalizeReturnGroups(payload.visualization.hiddenReturns ?? []),
+        excludeOverlap: payload.visualization.excludeOverlap ?? false,
+        excludeNoise: payload.visualization.excludeNoise ?? false,
+        isolationDistance: normalizeIsolationDistance(payload.visualization.isolationDistance),
       },
     };
   } catch {
@@ -291,6 +320,18 @@ export function createLidarShareUrl(currentUrl: string, payload: LidarSharePaylo
   url.searchParams.set('terrain', formatQueryBoolean(visualization.terrainEnabled));
   if (visualization.hiddenClassifications.length > 0) {
     url.searchParams.set('hidden', visualization.hiddenClassifications.join(','));
+  }
+  if (visualization.hiddenReturns?.length) {
+    url.searchParams.set('hiddenReturns', visualization.hiddenReturns.join(','));
+  }
+  if (visualization.excludeOverlap) {
+    url.searchParams.set('noOverlap', formatQueryBoolean(true));
+  }
+  if (visualization.excludeNoise) {
+    url.searchParams.set('noNoise', formatQueryBoolean(true));
+  }
+  if (visualization.isolationDistance) {
+    url.searchParams.set('isolation', formatQueryNumber(visualization.isolationDistance));
   }
   url.hash = '';
   return url.toString();
@@ -356,7 +397,12 @@ function parseColorScheme(value: string | null): ColorScheme {
 }
 
 function hasFlatLidarShareParams(params: URLSearchParams): boolean {
-  return FLAT_SHARE_PARAMS.some((param) => param !== LEGACY_URL_PARAM && params.has(param));
+  return FLAT_SHARE_PARAMS.some(
+    (param) =>
+      param !== LEGACY_URL_PARAM &&
+      !FILTER_SHARE_PARAMS.includes(param) &&
+      params.has(param)
+  );
 }
 
 function parseFlatLidarSharePayload(params: URLSearchParams): LidarSharePayload | null {
@@ -380,6 +426,7 @@ function parseFlatLidarSharePayload(params: URLSearchParams): LidarSharePayload 
   const zOffset = parseQueryNumber(params.get('zoff')) ?? 0;
   const hiddenClassifications = (params.get('hidden') ?? '')
     .split(',')
+    .filter((value) => value.trim() !== '') // Number('') is class 0
     .map((value) => Number(value))
     .filter((value) => Number.isFinite(value));
 
@@ -418,6 +465,10 @@ function parseFlatLidarSharePayload(params: URLSearchParams): LidarSharePayload 
       zOffset,
       terrainEnabled: parseQueryBoolean(params.get('terrain'), false),
       hiddenClassifications,
+      hiddenReturns: normalizeReturnGroups((params.get('hiddenReturns') ?? '').split(',')),
+      excludeOverlap: parseQueryBoolean(params.get('noOverlap'), false),
+      excludeNoise: parseQueryBoolean(params.get('noNoise'), false),
+      isolationDistance: normalizeIsolationDistance(parseQueryNumber(params.get('isolation'))),
     },
   };
 }

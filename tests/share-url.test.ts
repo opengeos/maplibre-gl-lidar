@@ -74,6 +74,10 @@ function createState(overrides: Partial<LidarState> = {}): LidarState {
     zOffsetEnabled: true,
     zOffset: -12,
     hiddenClassifications: new Set([7, 2]),
+    hiddenReturns: new Set(),
+    excludeOverlap: false,
+    excludeNoise: false,
+    isolationDistance: null,
     availableClassifications: new Set([1, 2, 7]),
     terrainEnabled: true,
     ...overrides,
@@ -120,6 +124,34 @@ describe('share URL helpers', () => {
     expect(parseLidarSharePayloadFromUrl(url)).toEqual(payload);
     expect(hasLidarShareParams(url)).toBe(true);
     expect(hasLidarShareParams('https://example.com/viewer?url=https://example.com/file.laz')).toBe(false);
+  });
+
+  it('hides no class unless the URL says so', () => {
+    const hidden = (query: string) =>
+      parseLidarSharePayloadFromUrl(`https://example.com/?${query}`)?.visualization
+        .hiddenClassifications;
+    expect(hidden('size=2')).toEqual([]);
+    expect(hidden('size=2&hidden=')).toEqual([]);
+    expect(hidden('size=2&hidden=0,7')).toEqual([0, 7]);
+  });
+
+  it('takes filter settings as a share only next to other settings', () => {
+    for (const query of ['noNoise=1', 'url=https://example.com/a.laz&noNoise=1&isolation=20']) {
+      expect(hasLidarShareParams(`https://example.com/?${query}`)).toBe(false);
+      expect(parseLidarSharePayloadFromUrl(`https://example.com/?${query}`)).toBeNull();
+    }
+    const shared = 'https://example.com/?url=https://example.com/a.laz&size=2&noNoise=1';
+    expect(hasLidarShareParams(shared)).toBe(true);
+    expect(parseLidarSharePayloadFromUrl(shared)?.visualization.excludeNoise).toBe(true);
+  });
+
+  it('keeps an encoded view when a filter setting is added to its URL', () => {
+    const payload = createLidarSharePayload(createState(), undefined, 'https://example.com/');
+    const url = `https://example.com/?lidar=${encodeLidarSharePayload(payload)}&noNoise=0`;
+    expect(parseLidarSharePayloadFromUrl(url)?.pointClouds).toEqual(payload.pointClouds);
+    expect(parseLidarSharePayloadFromUrl(url)?.visualization.pointSize).toBe(
+      payload.visualization.pointSize
+    );
   });
 
   it('rejects malformed payloads safely', () => {

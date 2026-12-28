@@ -19,6 +19,7 @@ A MapLibre GL JS plugin for visualizing LiDAR point clouds using deck.gl.
 - **Point picking** - hover over points to see all available attributes (coordinates, elevation, intensity, classification, RGB, GPS time, return number, etc.)
 - **Z offset adjustment** - shift point clouds vertically for alignment
 - **Elevation filtering** - filter points by elevation range
+- **Class, return, overlap and noise filtering** - show or hide classes and single, first, intermediate and last returns, exclude overlap and noise points, and hide isolated points
 - Automatic coordinate transformation (projected CRS to WGS84)
 - Programmatic API for loading and styling
 - React integration with hooks
@@ -267,6 +268,10 @@ interface LidarControlOptions {
   // Filters and adjustments
   elevationRange?: [number, number] | null; // Elevation filter
   filterRange?: [number, number] | null; // Filter by the color scheme's value, for intensity and extra attributes only (default: null)
+  hiddenReturns?: ('single' | 'first' | 'intermediate' | 'last')[]; // Return groups to leave out (default: [])
+  excludeOverlap?: boolean; // Leave out points with the overlap flag or in class 12 (default: false)
+  excludeNoise?: boolean; // Leave out noise points, classes 7 and 18 (default: false)
+  isolationDistance?: number | null; // Leave out stray points with next to nothing within this many meters (default: null, off)
   zOffsetEnabled?: boolean; // Enable Z offset adjustment (default: false)
   zOffset?: number; // Z offset in meters (default: 0)
   autoZOffset?: boolean; // Shift clouds down to elevation 0; set false when using interleaved with 3D terrain (default: true)
@@ -316,6 +321,14 @@ setElevationRange(min: number, max: number): void
 clearElevationRange(): void
 setFilterRange(min: number, max: number): void // For intensity and extra attributes; no effect on classification or RGB
 clearFilterRange(): void
+setHiddenReturns(groups: Iterable<ReturnGroup>): void // 'single' | 'first' | 'intermediate' | 'last'; [] shows every point
+getHiddenReturns(): ReturnGroup[]
+setExcludeOverlap(exclude: boolean): void
+getExcludeOverlap(): boolean
+setExcludeNoise(exclude: boolean): void // Classes 7 (low) and 18 (high)
+getExcludeNoise(): boolean
+setIsolationDistance(distance: number | null): void // Meters; null shows isolated points
+getIsolationDistance(): number | null
 setPickable(pickable: boolean): void
 
 // Z Offset
@@ -327,7 +340,7 @@ getZOffset(): number
 setPickInfoFields(fields?: string[]): void
 getPickInfoFields(): string[] | undefined
 
-// Classification visibility (when using 'classification' color scheme)
+// Classification visibility (in every color scheme)
 setClassificationVisibility(code: number, visible: boolean): void
 showAllClassifications(): void
 hideAllClassifications(): void
@@ -351,6 +364,8 @@ off(event: LidarControlEvent, handler: LidarControlEventHandler): void
 getState(): LidarState
 getMap(): MapLibreMap | undefined
 ```
+
+`first`, `intermediate` and `last` cover pulses with several returns, and `single` those with one, so `setHiddenReturns(['first', 'intermediate'])` keeps the last return of every pulse. While any group is hidden, points without a valid return number are hidden too. The filter needs the `ReturnNumber` and `NumberOfReturns` attributes, which EPT datasets with LAZ tiles do not currently provide; point clouds without them are not filtered by return.
 
 Share URLs use readable query parameters such as `url`, `lon`, `lat`, `zoom`, `pitch`, `bearing`, `color`, `cmap`, `size`, `opacity`, and `zoff`.
 

@@ -14,6 +14,7 @@ import type {
   ColorRangeConfig,
   PointCloudFullMetadata,
   ElevationProfile,
+  ReturnGroup,
   CrossSectionLine,
 } from './types';
 import type { PickedPointInfo } from '../layers/types';
@@ -36,6 +37,7 @@ import {
   createLidarShareUrl,
   parseLidarSharePayloadFromUrl,
 } from '../utils/share-url';
+import { normalizeIsolationDistance, normalizeReturnGroups } from '../utils/point-filters';
 import {
   colorSchemeToDomainKey,
   getAvailableClassifications,
@@ -88,6 +90,10 @@ const DEFAULT_OPTIONS: Required<
   pointBudget: 1000000,
   elevationRange: null,
   filterRange: null,
+  hiddenReturns: [],
+  excludeOverlap: false,
+  excludeNoise: false,
+  isolationDistance: null,
   pickable: false,
   autoZoom: true,
   pickInfoFields: undefined, // Show all fields by default
@@ -243,6 +249,10 @@ export class LidarControl implements IControl {
       usePercentile: this._options.usePercentile,
       elevationRange: this._options.elevationRange,
       filterRange: this._options.colorScheme === 'elevation' ? null : this._options.filterRange,
+      hiddenReturns: new Set(normalizeReturnGroups(this._options.hiddenReturns ?? [])),
+      excludeOverlap: this._options.excludeOverlap ?? false,
+      excludeNoise: this._options.excludeNoise ?? false,
+      isolationDistance: normalizeIsolationDistance(this._options.isolationDistance),
       pointBudget: this._options.pointBudget,
       pickable: this._options.pickable,
       loading: false,
@@ -286,6 +296,10 @@ export class LidarControl implements IControl {
       usePercentile: this._state.usePercentile,
       elevationRange: this._state.elevationRange,
       filterRange: this._state.filterRange,
+      hiddenReturns: this._state.hiddenReturns,
+      excludeOverlap: this._state.excludeOverlap,
+      excludeNoise: this._state.excludeNoise,
+      isolationDistance: this._state.isolationDistance,
       pickable: this._state.pickable,
       zOffset: this._state.zOffset,
       classificationStyles: this._state.classificationStyles,
@@ -385,6 +399,8 @@ export class LidarControl implements IControl {
     // Remove button container from control stack
     this._container?.parentNode?.removeChild(this._container);
 
+    this._panelBuilder?.cancelIsolationChange();
+
     // Clear references
     this._map = undefined;
     this._mapContainer = undefined;
@@ -459,6 +475,11 @@ export class LidarControl implements IControl {
       this.clearFilterRange();
     }
 
+    this.setHiddenReturns(visualization.hiddenReturns ?? []);
+    this.setExcludeOverlap(visualization.excludeOverlap ?? false);
+    this.setExcludeNoise(visualization.excludeNoise ?? false);
+    this.setIsolationDistance(visualization.isolationDistance ?? null);
+
     this.setPickable(visualization.pickable);
     this.setZOffsetEnabled(visualization.zOffsetEnabled);
     if (visualization.zOffsetEnabled) {
@@ -515,10 +536,30 @@ export class LidarControl implements IControl {
 
   /**
    * Applies the state left after point clouds are removed, with the color
-   * bounds recomputed first so that `statechange` reports the new ones.
+   * bounds and classes recomputed first so that `statechange` reports the new
+   * ones. Classes no longer loaded are no longer hidden either, unless a
+   * streaming cloud is left, which may load them again.
    */
   private _setStateAfterRemoval(newState: Partial<LidarState>): void {
-    this._state = { ...this._state, ...newState };
+    const availableClassifications =
+      this._pointCloudManager?.getAvailableClassifications() ?? new Set<number>();
+    const previouslyHidden = this._state.hiddenClassifications;
+    const hiddenClassifications = new Set(
+      [...previouslyHidden].filter(
+        (code) => this.isStreaming() || availableClassifications.has(code)
+      )
+    );
+    // Listed even while not loaded, so that they can be shown again
+    for (const code of hiddenClassifications) availableClassifications.add(code);
+    if (hiddenClassifications.size !== previouslyHidden.size) {
+      this._pointCloudManager?.setHiddenClassifications(hiddenClassifications);
+    }
+    this._state = {
+      ...this._state,
+      ...newState,
+      availableClassifications,
+      hiddenClassifications,
+    };
     this._updateComputedColorBounds();
     this.setState({});
   }
@@ -675,8 +716,9 @@ export class LidarControl implements IControl {
    */
   refreshPointColors(): void {
     this._pointCloudManager?.refreshColors();
-    // Edited classes may add or remove classification codes.
-    const available = new Set<number>();
+    // Edited classes may add or remove classification codes. Hidden ones stay
+    // listed even while not loaded, so that they can be shown again.
+    const available = new Set(this._state.hiddenClassifications);
     for (const info of this._state.pointClouds) {
       const data = this.getPointCloudData(info.id);
       if (data) for (const code of getAvailableClassifications(data)) available.add(code);
@@ -1009,16 +1051,12 @@ export class LidarControl implements IControl {
       this._pointCloudManager?.removePointCloud(id);
       const pointClouds = this._state.pointClouds.filter((pc) => pc.id !== id);
 
-      // Reset classification state when removing datasets
-      // (classifications will be re-extracted when new data is loaded)
       const stateUpdate: Partial<LidarState> = {
         pointClouds,
         activePointCloudId:
           this._state.activePointCloudId === id
             ? pointClouds[0]?.id || null
             : this._state.activePointCloudId,
-        availableClassifications: new Set(),
-        hiddenClassifications: new Set(),
       };
 
       this._setStateAfterRemoval(stateUpdate);
@@ -1032,8 +1070,6 @@ export class LidarControl implements IControl {
       this._setStateAfterRemoval({
         pointClouds: [],
         activePointCloudId: null,
-        availableClassifications: new Set(),
-        hiddenClassifications: new Set(),
       });
       // Emit unload event for each removed point cloud
       for (const removedId of allIds) {
@@ -2251,7 +2287,6 @@ export class LidarControl implements IControl {
         this._eptStreamingLoaders.size > 0 ||
         this._tileSets.size > 0;
 
-      // Reset classification state when removing datasets
       this._setStateAfterRemoval({
         pointClouds,
         activePointCloudId:
@@ -2260,8 +2295,6 @@ export class LidarControl implements IControl {
             : this._state.activePointCloudId,
         streamingActive: hasActiveStreaming,
         streamingProgress: hasActiveStreaming ? this._state.streamingProgress : undefined,
-        availableClassifications: new Set(),
-        hiddenClassifications: new Set(),
       });
 
       this._emit('streamingstop');
@@ -2308,7 +2341,6 @@ export class LidarControl implements IControl {
         (pc) => !streamingIds.includes(pc.id)
       );
 
-      // Reset classification state when removing datasets
       this._setStateAfterRemoval({
         pointClouds,
         activePointCloudId:
@@ -2317,8 +2349,6 @@ export class LidarControl implements IControl {
             : this._state.activePointCloudId,
         streamingActive: false,
         streamingProgress: undefined,
-        availableClassifications: new Set(),
-        hiddenClassifications: new Set(),
       });
 
       if (streamingIds.length > 0) {
@@ -2518,6 +2548,7 @@ export class LidarControl implements IControl {
   setElevationRange(min: number, max: number): void {
     this._state.elevationRange = [min, max];
     this._pointCloudManager?.setElevationRange([min, max]);
+    this._panelBuilder?.updateFilterCount(this._state);
     this._emit('stylechange');
     this._emit('statechange');
   }
@@ -2528,6 +2559,7 @@ export class LidarControl implements IControl {
   clearElevationRange(): void {
     this._state.elevationRange = null;
     this._pointCloudManager?.setElevationRange(null);
+    this._panelBuilder?.updateFilterCount(this._state);
     this._emit('stylechange');
     this._emit('statechange');
   }
@@ -2559,6 +2591,105 @@ export class LidarControl implements IControl {
     this._panelBuilder?.updateState(this._state);
     this._emit('stylechange');
     this._emit('statechange');
+  }
+
+  /**
+   * Sets the return filter. While any group is hidden, points without a valid
+   * return number are left out too. Point clouds without return attributes are
+   * not filtered.
+   *
+   * @param groups - Return groups to leave out; empty to show every point
+   */
+  setHiddenReturns(groups: Iterable<ReturnGroup>): void {
+    const hiddenReturns = new Set(normalizeReturnGroups(groups));
+    this._state.hiddenReturns = hiddenReturns;
+    this._pointCloudManager?.setHiddenReturns(hiddenReturns);
+    this._panelBuilder?.updateState(this._state);
+    this._emit('stylechange');
+    this._emit('statechange');
+  }
+
+  /**
+   * Gets the return groups that are left out.
+   *
+   * @returns The hidden return groups
+   */
+  getHiddenReturns(): ReturnGroup[] {
+    return [...this._state.hiddenReturns];
+  }
+
+  /**
+   * Sets whether overlap points are left out: those with the overlap flag or in
+   * class 12. Applies in every color scheme.
+   *
+   * @param exclude - Whether to leave out overlap points
+   */
+  setExcludeOverlap(exclude: boolean): void {
+    this._state.excludeOverlap = exclude;
+    this._pointCloudManager?.setExcludeOverlap(exclude);
+    this._panelBuilder?.updateState(this._state);
+    this._emit('stylechange');
+    this._emit('statechange');
+  }
+
+  /**
+   * Gets whether overlap points are left out.
+   *
+   * @returns True if overlap points are left out
+   */
+  getExcludeOverlap(): boolean {
+    return this._state.excludeOverlap;
+  }
+
+  /**
+   * Sets whether noise points are left out: those in class 7 (low) or 18 (high).
+   * Applies in every color scheme.
+   *
+   * @param exclude - Whether to leave out noise points
+   */
+  setExcludeNoise(exclude: boolean): void {
+    this._state.excludeNoise = exclude;
+    this._pointCloudManager?.setExcludeNoise(exclude);
+    this._panelBuilder?.updateState(this._state);
+    this._emit('stylechange');
+    this._emit('statechange');
+  }
+
+  /**
+   * Gets whether noise points are left out.
+   *
+   * @returns True if noise points are left out
+   */
+  getExcludeNoise(): boolean {
+    return this._state.excludeNoise;
+  }
+
+  /**
+   * Sets the isolated point filter, which leaves out points with next to nothing
+   * around them although there are plenty of points above or below, such as birds
+   * and unclassified noise. Thin features such as wires can be left out too where
+   * few of their points are loaded. Applies in every color scheme.
+   *
+   * @param distance - Distance in meters within which points need neighbors, or
+   *   null to show isolated points
+   */
+  setIsolationDistance(distance: number | null): void {
+    const isolationDistance = normalizeIsolationDistance(distance);
+    this._state.isolationDistance = isolationDistance;
+    this._pointCloudManager?.setIsolationDistance(isolationDistance);
+    this._panelBuilder?.cancelIsolationChange();
+    this._panelBuilder?.updateState(this._state);
+    this._emit('stylechange');
+    this._emit('statechange');
+  }
+
+  /**
+   * Gets the distance of the isolated point filter.
+   *
+   * @returns The distance in meters, or null when isolated points are shown
+   */
+  getIsolationDistance(): number | null {
+    return this._state.isolationDistance;
   }
 
   /**
@@ -2821,10 +2952,11 @@ export class LidarControl implements IControl {
    * attribute. Its range isn't known until data with the attribute arrives.
    */
   private _refreshAttributeColorBounds(): void {
-    if (typeof this._state.colorScheme === 'string') {
-      return;
-    }
-    if (this._updateComputedColorBounds()) {
+    const changed =
+      typeof this._state.colorScheme === 'string'
+        ? this._updateFilterAttributes()
+        : this._updateComputedColorBounds();
+    if (changed) {
       this._panelBuilder?.updateState(this._state);
       this._emit('statechange');
     }
@@ -2834,14 +2966,18 @@ export class LidarControl implements IControl {
    * Updates the computed color bounds based on the current color scheme and range settings.
    * This is used to display accurate min/max values in the colorbar.
    *
-   * @returns Whether the bounds changed while coloring by a custom attribute
+   * Also refreshes which filters the point clouds have attributes for.
+   *
+   * @returns Whether those filters changed, or the bounds did while coloring by
+   *   a custom attribute
    */
   private _updateComputedColorBounds(): boolean {
+    const filtersChanged = this._updateFilterAttributes();
     const { computedColorBounds, attributeDataBounds } = this._state;
     if (this._state.pointClouds.length === 0) {
       this._state.computedColorBounds = undefined;
       this._state.attributeDataBounds = undefined;
-      return false;
+      return filtersChanged;
     }
 
     // Attribute ranges aren't in the point cloud info, so take the colorizer's
@@ -2866,10 +3002,26 @@ export class LidarControl implements IControl {
     }
 
     return (
-      typeof colorScheme !== 'string' &&
-      (!boundsEqual(computedColorBounds, this._state.computedColorBounds) ||
-        !boundsEqual(attributeDataBounds, this._state.attributeDataBounds))
+      filtersChanged ||
+      (typeof colorScheme !== 'string' &&
+        (!boundsEqual(computedColorBounds, this._state.computedColorBounds) ||
+          !boundsEqual(attributeDataBounds, this._state.attributeDataBounds)))
     );
+  }
+
+  /**
+   * Refreshes whether the loaded point clouds have the attributes the return and
+   * overlap filters need, which decides whether the panel offers them.
+   *
+   * @returns Whether either changed
+   */
+  private _updateFilterAttributes(): boolean {
+    const { returns = false, overlap = false } =
+      this._pointCloudManager?.getFilterAttributes() ?? {};
+    const { hasReturnAttributes = false, hasOverlapFlag = false } = this._state;
+    this._state.hasReturnAttributes = returns;
+    this._state.hasOverlapFlag = overlap;
+    return returns !== hasReturnAttributes || overlap !== hasOverlapFlag;
   }
 
   /**
@@ -2992,6 +3144,10 @@ export class LidarControl implements IControl {
             this.clearFilterRange();
           }
         },
+        onHiddenReturnsChange: (hidden) => this.setHiddenReturns(hidden),
+        onExcludeOverlapChange: (exclude) => this.setExcludeOverlap(exclude),
+        onExcludeNoiseChange: (exclude) => this.setExcludeNoise(exclude),
+        onIsolationDistanceChange: (distance) => this.setIsolationDistance(distance),
         onPickableChange: (pickable) => this.setPickable(pickable),
         onZOffsetEnabledChange: (enabled) => this.setZOffsetEnabled(enabled),
         onZOffsetChange: (offset) => this.setZOffset(offset),

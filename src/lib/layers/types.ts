@@ -1,5 +1,5 @@
 import type { ClassificationStyles } from '../colorizers/ColorScheme';
-import type { ColorScheme, ColormapName, ColorRangeConfig } from '../core/types';
+import type { ColorScheme, ColormapName, ColorRangeConfig, ReturnGroup } from '../core/types';
 
 /**
  * Information about a picked point
@@ -94,6 +94,30 @@ export interface PointCloudLayerOptions {
   filterRange?: [number, number] | null;
 
   /**
+   * Return groups to leave out. While any is hidden, points without a valid
+   * return number are left out too.
+   */
+  hiddenReturns?: ReadonlySet<ReturnGroup>;
+
+  /**
+   * Whether to leave out overlap points (flagged as such or in class 12)
+   * @default false
+   */
+  excludeOverlap?: boolean;
+
+  /**
+   * Whether to leave out noise points (class 7 or 18)
+   * @default false
+   */
+  excludeNoise?: boolean;
+
+  /**
+   * Leave out points with next to nothing within this many meters, or null for
+   * no filter
+   */
+  isolationDistance?: number | null;
+
+  /**
    * Whether points are pickable (enables hover/click interactions)
    * @default false
    */
@@ -106,7 +130,7 @@ export interface PointCloudLayerOptions {
   zOffset: number;
 
   /**
-   * Set of classification codes to hide (only applies when colorScheme is 'classification')
+   * Classification codes to leave out, in every color scheme
    */
   hiddenClassifications?: Set<number>;
   /** Per-code classification name/colour overrides (custom classes) */
