@@ -1,5 +1,3 @@
-import { load } from '@loaders.gl/core';
-import { LAZRsLoader } from '@loaders.gl/las';
 import proj4 from 'proj4';
 import type {
   NodeKey,
@@ -19,106 +17,16 @@ import type {
 import type { PointCloudData, ExtraPointAttributes, AttributeArray, PointNodeRange } from './types';
 import type { PointCloudBounds } from '../core/types';
 import { getExtraArrayType } from './extra-attributes';
-import { isGeographicWkt } from '../utils/helpers';
-
-/**
- * Configuration for attribute storage types
- */
-interface AttributeConfig {
-  arrayType: 'float64' | 'float32' | 'uint32' | 'uint16' | 'uint8' | 'int32' | 'int16' | 'int8';
-}
-
-/**
- * Known LAS dimension configurations
- */
-const DIMENSION_CONFIGS: Record<string, AttributeConfig> = {
-  'GpsTime': { arrayType: 'float64' },
-  'ReturnNumber': { arrayType: 'uint8' },
-  'NumberOfReturns': { arrayType: 'uint8' },
-  'ScanDirectionFlag': { arrayType: 'uint8' },
-  'EdgeOfFlightLine': { arrayType: 'uint8' },
-  'ScanAngleRank': { arrayType: 'int8' },
-  'ScanAngle': { arrayType: 'float32' },
-  'UserData': { arrayType: 'uint8' },
-  'PointSourceId': { arrayType: 'uint16' },
-  'ScannerChannel': { arrayType: 'uint8' },
-  'Synthetic': { arrayType: 'uint8' },
-  'KeyPoint': { arrayType: 'uint8' },
-  'Withheld': { arrayType: 'uint8' },
-  'Overlap': { arrayType: 'uint8' },
-  'ClassFlags': { arrayType: 'uint8' },
-  'Nir': { arrayType: 'uint16' },
-  'NearInfrared': { arrayType: 'uint16' },
-  'OriginId': { arrayType: 'uint32' },
-};
-
-/**
- * Core dimensions that are handled separately
- */
-const CORE_DIMENSIONS = new Set([
-  'X', 'Y', 'Z',
-  'Intensity',
-  'Classification',
-  'Red', 'Green', 'Blue',
-]);
-
-/**
- * Creates a typed array of the appropriate type
- */
-function createAttributeArray(type: AttributeConfig['arrayType'], length: number): AttributeArray {
-  switch (type) {
-    case 'float64': return new Float64Array(length);
-    case 'float32': return new Float32Array(length);
-    case 'uint32': return new Uint32Array(length);
-    case 'uint16': return new Uint16Array(length);
-    case 'uint8': return new Uint8Array(length);
-    case 'int32': return new Int32Array(length);
-    case 'int16': return new Int16Array(length);
-    case 'int8': return new Int8Array(length);
-    default: return new Float32Array(length);
-  }
-}
-
-/**
- * Clamps latitude and longitude values to valid WGS84 ranges.
- * Latitude is clamped to [-90, 90] and longitude to [-180, 180].
- * Logs a warning if clamping occurs.
- *
- * @param lng - Longitude value
- * @param lat - Latitude value
- * @param context - Context string for logging (e.g., "header bounds", "node bounds")
- * @returns Clamped [lng, lat] tuple
- */
-function clampLatLng(lng: number, lat: number, context: string = ''): [number, number] {
-  let clampedLng = lng;
-  let clampedLat = lat;
-  let wasClamped = false;
-
-  if (lat > 90) {
-    clampedLat = 90;
-    wasClamped = true;
-  } else if (lat < -90) {
-    clampedLat = -90;
-    wasClamped = true;
-  }
-
-  if (lng > 180) {
-    clampedLng = 180;
-    wasClamped = true;
-  } else if (lng < -180) {
-    clampedLng = -180;
-    wasClamped = true;
-  }
-
-  if (wasClamped && context) {
-    console.warn(
-      `EPT: Clamped transformed coordinates to valid WGS84 range${context ? ` (${context})` : ''}:`,
-      `[${lng.toFixed(6)}, ${lat.toFixed(6)}] -> [${clampedLng.toFixed(6)}, ${clampedLat.toFixed(6)}]`
-    );
-  }
-
-  return [clampedLng, clampedLat];
-}
+import { clampLatLng, isGeographicWkt } from '../utils/helpers';
+import {
+  attributeArrayLike,
+  CORE_DIMENSIONS,
+  createAttributeArray,
+  DIMENSION_CONFIGS,
+  type PointBuffers,
+  writeDecodedPoints,
+} from './lazDecode';
+import { decodeLaz } from './lazDecodePool';
 
 /**
  * Extracts the PROJCS section from a WKT string (handles COMPD_CS)
@@ -230,7 +138,18 @@ export class EptStreamingLoader {
 
   // Loading state
   private _loadingQueue: EptCachedNode[] = [];
+  /** Nodes between the start of their fetch and the end of their decode. */
   private _activeRequests: number = 0;
+  /**
+   * Nodes whose data is still downloading.
+   * This is what `maxConcurrentRequests` caps
+   */
+  private _activeFetches: number = 0;
+  /**
+   * Points of the nodes still downloading or decoding. They count against the point budget,
+   * but only get buffer space once decoded.
+   */
+  private _unreservedPoints: number = 0;
   /** In-flight node downloads, so ones the viewport has left can be abandoned. */
   private _nodeFetchControllers: Map<EptCachedNode, AbortController> = new Map();
   private _paused = false;
@@ -241,6 +160,8 @@ export class EptStreamingLoader {
 
   // Coordinate transformation
   private _transformer: ((coord: [number, number]) => [number, number]) | null = null;
+  /** proj4 definition `_transformer` was built from, which the decoder builds its own from. */
+  private _projection: string | null = null;
   private _verticalUnitFactor: number = 1.0;
   private _needsTransform: boolean = false;
   private _spacingInMeters: number = 0;
@@ -250,6 +171,7 @@ export class EptStreamingLoader {
   private _hasIntensity: boolean = false;
   private _totalPointsInFile: number = 0;
   private _pointByteLength: number = 0;
+  /** Dimension getters for binary point records; empty for other data types. */
   private _parsedSchema: ParsedDimension[] = [];
 
   // Extra dimensions detection
@@ -315,12 +237,14 @@ export class EptStreamingLoader {
     // Handle both 'numPoints' (standard) and 'points' (some older versions)
     this._totalPointsInFile = this._metadata.numPoints ?? (this._metadata as unknown as { points?: number }).points ?? 0;
 
-    // Parse schema to build dimension getters
-    this._parseSchema();
+    // Only binary data is read with schema getters
+    if (this._metadata.dataType === 'binary') {
+      this._parseSchema();
+    }
 
     // Check for color and intensity
-    this._hasColor = this._parsedSchema.some(p => p.dimension.name === 'Red');
-    this._hasIntensity = this._parsedSchema.some(p => p.dimension.name === 'Intensity');
+    this._hasColor = this._metadata.schema.some((dim) => dim.name === 'Red');
+    this._hasIntensity = this._metadata.schema.some((dim) => dim.name === 'Intensity');
 
     // Setup coordinate transformation if WKT is available
     if (this._metadata.srs?.wkt) {
@@ -329,6 +253,7 @@ export class EptStreamingLoader {
         const projConverter = proj4(wktToUse, 'EPSG:4326');
         this._transformer = (coord: [number, number]) =>
           projConverter.forward(coord) as [number, number];
+        this._projection = wktToUse;
         this._needsTransform = true;
         this._verticalUnitFactor = getVerticalUnitConversionFactor(this._metadata.srs.wkt);
       } catch (e) {
@@ -514,7 +439,7 @@ export class EptStreamingLoader {
    */
   setPointBudget(budget: number): boolean {
     if (budget === this._options.pointBudget) return true;
-    if (budget < this._totalLoadedPoints) {
+    if (budget < this._totalLoadedPoints + this._unreservedPoints) {
       // Stop dispatching, so the requests in flight can drain.
       this._loadingQueue = [];
       if (!this.resetLoadedData()) return false;
@@ -972,12 +897,17 @@ export class EptStreamingLoader {
     if (this._destroyed || this._paused) return;
     while (
       this._loadingQueue.length > 0 &&
-      this._activeRequests < this._options.maxConcurrentRequests &&
-      this._totalLoadedPoints < this._options.pointBudget
+      this._activeFetches < this._options.maxConcurrentRequests &&
+      // Don't download far ahead of the decoding
+      this._activeRequests < this._options.maxConcurrentRequests * 2 &&
+      this._totalLoadedPoints + this._unreservedPoints < this._options.pointBudget
     ) {
       const node = this._loadingQueue.shift()!;
 
-      if (this._totalLoadedPoints + node.pointCount > this._options.pointBudget) {
+      if (
+        this._totalLoadedPoints + this._unreservedPoints + node.pointCount >
+        this._options.pointBudget
+      ) {
         this._emit('budgetreached', this._getProgressEvent());
         break;
       }
@@ -1007,30 +937,55 @@ export class EptStreamingLoader {
 
     node.state = 'loading';
     this._activeRequests++;
-
-    // Reserve buffer space before async operations
-    const startIndex = this._totalLoadedPoints;
-    node.bufferStartIndex = startIndex;
-    const reservedPoints = node.pointCount;
-    this._totalLoadedPoints += reservedPoints;
+    this._activeFetches++;
+    const hierarchyPointCount = node.pointCount;
+    this._unreservedPoints += hierarchyPointCount;
+    let fetchSlotHeld = true;
+    let reserved = false;
+    let reservedPoints = 0;
     const fetchController = new AbortController();
     this._nodeFetchControllers.set(node, fetchController);
 
     try {
       const buffer = await this._fetchNodeData(this._getDataUrl(node.key), fetchController.signal);
-      // Only the download can be abandoned: a decode error is a failure wherever the viewport is.
-      this._nodeFetchControllers.delete(node);
       // The buffers are released once destroy() has run.
       if (this._destroyed) return;
 
-      if (this._metadata?.dataType === 'laszip') {
-        // Use @loaders.gl/las to decompress LAZ files
-        await this._loadLazNode(buffer, node, startIndex);
+      // Start the next download before decoding. Only a download can be abandoned: a decode
+      // error is a failure wherever the viewport is.
+      this._releaseFetchSlot(node);
+      fetchSlotHeld = false;
+      this.loadQueuedNodes();
+
+      const decoded =
+        this._metadata?.dataType === 'laszip' ? await this._decodeLazNode(buffer, node) : null;
+
+      // Reserve and write with no await between, so the reservation is never left unwritten
+      const startIndex = this._totalLoadedPoints;
+      if (decoded) {
+        // A LAZ file can hold a different number of points than the hierarchy lists. Of one
+        // larger than the whole budget, only what fits is kept.
+        const capacity = this._classifications!.length;
+        node.pointCount = Math.min(decoded.classifications.length, capacity);
+        if (startIndex + node.pointCount > capacity) {
+          // Leave it for when there is room
+          node.state = 'pending';
+          this._emit('budgetreached', this._getProgressEvent());
+          return;
+        }
+      }
+      node.bufferStartIndex = startIndex;
+      reserved = true;
+      reservedPoints = node.pointCount;
+      this._unreservedPoints -= hierarchyPointCount;
+      this._totalLoadedPoints += reservedPoints;
+
+      if (decoded) {
+        this._writeLazNode(decoded, startIndex);
       } else {
         // Binary format - parse directly
         this._decodeBinaryNode(buffer, node, startIndex);
       }
-      if (this._destroyed) return;
 
       node.state = 'loaded';
       this._totalLoadedNodes++;
@@ -1040,17 +995,20 @@ export class EptStreamingLoader {
 
       this._scheduleLayerUpdate();
     } catch (error) {
-      if (this._destroyed) return;
+      // Destroyed mid-load: the buffers are gone and nothing is waiting on this node.
+      if (this._destroyed) {
+        return;
+      }
       // Release the reserved space only when no later node has reserved after
       // it: otherwise a later node could be handed an overlapping range. A gap
       // left behind is reclaimed once no request is in flight
       // (_reclaimFailedReservations).
-      if (node.bufferStartIndex !== undefined && node.bufferStartIndex + reservedPoints === this._totalLoadedPoints) {
-        this._totalLoadedPoints -= reservedPoints;
-        // An earlier update may have included the released range.
-        this._scheduleLayerUpdate();
-      } else {
-        this._hasReservationGaps = true;
+      if (node.bufferStartIndex !== undefined) {
+        if (node.bufferStartIndex + reservedPoints === this._totalLoadedPoints) {
+          this._totalLoadedPoints -= reservedPoints;
+        } else {
+          this._hasReservationGaps = true;
+        }
       }
       node.bufferStartIndex = undefined;
 
@@ -1081,7 +1039,12 @@ export class EptStreamingLoader {
         console.warn(`Failed to load EPT node ${node.key} after ${maxRetries} attempts: ${node.error}`);
       }
     } finally {
-      this._nodeFetchControllers.delete(node);
+      if (fetchSlotHeld) {
+        this._releaseFetchSlot(node);
+      }
+      if (!reserved) {
+        this._unreservedPoints -= hierarchyPointCount;
+      }
       this._activeRequests--;
       if (!this._destroyed) {
         const compacted = this._reclaimFailedReservations();
@@ -1127,6 +1090,16 @@ export class EptStreamingLoader {
   }
 
   /**
+   * Stops counting a node as downloading, once its bytes have arrived or its fetch has failed.
+   *
+   * @param node - Node whose download has finished
+   */
+  private _releaseFetchSlot(node: EptCachedNode): void {
+    this._activeFetches--;
+    this._nodeFetchControllers.delete(node);
+  }
+
+  /**
    * Downloads a node's data file.
    *
    * @param url - URL to the data file
@@ -1142,109 +1115,66 @@ export class EptStreamingLoader {
   }
 
   /**
-   * Loads a LAZ node using @loaders.gl/las.
+   * Decodes a LAZ node.
    *
    * @param buffer - The LAZ file's bytes
-   * @param _node - Node being loaded (unused, point count from file)
+   * @param node - Node being loaded
+   * @returns The decoded points
+   */
+  private async _decodeLazNode(buffer: ArrayBuffer, node: EptCachedNode): Promise<PointBuffers> {
+    const decoded = await decodeLaz({
+      projection: this._needsTransform && this._transformer ? this._projection : null,
+      coordinateOrigin: this._coordinateOrigin,
+      verticalUnitFactor: this._verticalUnitFactor,
+      includeColors: this._colors !== null,
+      source: { kind: 'file', bytes: new Uint8Array(buffer) },
+      // Until detected, ask for every extra dimension the EPT schema lists
+      extraDimensions: this._dimensionsDetected
+        ? Object.keys(this._extraAttributes)
+        : (this._metadata?.schema ?? [])
+            .map((dim) => dim.name)
+            .filter((name) => !CORE_DIMENSIONS.has(name)),
+    });
+    if (this._destroyed) {
+      throw new Error(`Destroyed while decoding EPT node ${node.key}`);
+    }
+    return decoded;
+  }
+
+  /**
+   * Copies a decoded LAZ node's points into the buffers.
+   *
+   * @param decoded - The decoded points
    * @param startIndex - Starting index in buffers
    */
-  private async _loadLazNode(
-    buffer: ArrayBuffer,
-    _node: EptCachedNode,
-    startIndex: number
-  ): Promise<void> {
-    // Decode LAZ file using loaders.gl
-    const data = await load(buffer, LAZRsLoader, {
-      las: {
-        shape: 'mesh',
-        fp64: false,
-      },
-      worker: false,
-    }) as any;
-    // The buffers are released once destroy() has run.
-    if (this._destroyed) return;
-
-    // Get point data from the loaded result (loaders.gl mesh format)
-    const positionAttr = data.attributes?.POSITION || data.attributes?.positions;
-    const positions = positionAttr?.value as Float64Array | Float32Array | undefined;
-    const colorAttr = data.attributes?.COLOR_0 || data.attributes?.colors;
-    const colors = colorAttr?.value as Uint8Array | undefined;
-
-    // loaderData contains additional attributes
-    const loaderData = data.loaderData || {};
-
-    if (!positions) {
-      throw new Error('No position data in LAZ file');
-    }
-
-    const actualPointCount = positions.length / 3;
-
-    // Detect extra dimensions on first node
-    if (!this._dimensionsDetected) {
-      const availableDims = Object.keys(data.attributes || {});
-      for (const dimName of availableDims) {
-        if (!CORE_DIMENSIONS.has(dimName) && dimName !== 'POSITION' && dimName !== 'COLOR_0' && dimName !== 'positions' && dimName !== 'colors') {
-          this._availableDimensions.add(dimName);
-          const config = DIMENSION_CONFIGS[dimName] || { arrayType: 'float32' };
-          this._extraAttributes[dimName] = createAttributeArray(
-            config.arrayType,
-            this._options.pointBudget
-          );
-        }
+  private _writeLazNode(decoded: PointBuffers, startIndex: number): void {
+    // Detect extra dimensions on the first node that has any: loaders.gl reads none
+    const extraAttributes = Object.entries(decoded.extraAttributes);
+    if (!this._dimensionsDetected && extraAttributes.length > 0) {
+      for (const [dimName, values] of extraAttributes) {
+        this._availableDimensions.add(dimName);
+        const array = attributeArrayLike(values, this._options.pointBudget);
+        // Points already loaded have no data for it. Integer arrays store NaN as 0.
+        array.fill(NaN, 0, startIndex);
+        this._extraAttributes[dimName] = array;
       }
       this._dimensionsDetected = true;
     }
 
-    // Get intensity and classification arrays if available
-    const intensityAttr = data.attributes?.intensity || loaderData.intensity;
-    const intensity = intensityAttr?.value as Uint16Array | undefined;
-    const classificationAttr = data.attributes?.classification || loaderData.classification;
-    const classification = classificationAttr?.value as Uint8Array | undefined;
+    writeDecodedPoints(decoded, startIndex, this._pointBuffers());
+  }
 
-    // Copy point data to our buffers
-    for (let i = 0; i < actualPointCount; i++) {
-      const pointIndex = startIndex + i;
-      if (pointIndex >= this._options.pointBudget) break;
-
-      const x = positions[i * 3];
-      const y = positions[i * 3 + 1];
-      const z = positions[i * 3 + 2];
-
-      // Transform coordinates to WGS84 if needed
-      if (this._needsTransform && this._transformer) {
-        const [rawLng, rawLat] = this._transformer([x, y]);
-        // Clamp to valid WGS84 range (silently - no logging for individual points to avoid console spam)
-        const [lng, lat] = clampLatLng(rawLng, rawLat, '');
-        this._positions![pointIndex * 3] = lng - this._coordinateOrigin[0];
-        this._positions![pointIndex * 3 + 1] = lat - this._coordinateOrigin[1];
-        this._positions![pointIndex * 3 + 2] = z * this._verticalUnitFactor;
-      } else {
-        this._positions![pointIndex * 3] = x - this._coordinateOrigin[0];
-        this._positions![pointIndex * 3 + 1] = y - this._coordinateOrigin[1];
-        this._positions![pointIndex * 3 + 2] = z;
-      }
-
-      // Intensity (normalize to 0-1)
-      if (intensity) {
-        this._intensities![pointIndex] = intensity[i] / 65535;
-      }
-
-      // Classification
-      if (classification) {
-        this._classifications![pointIndex] = classification[i];
-      }
-
-      // Colors
-      if (this._colors && colors) {
-        // loaders.gl returns RGBA colors
-        const colorStride = colors.length / actualPointCount;
-        const colorOffset = i * colorStride;
-        this._colors[pointIndex * 4] = colors[colorOffset];
-        this._colors[pointIndex * 4 + 1] = colors[colorOffset + 1];
-        this._colors[pointIndex * 4 + 2] = colors[colorOffset + 2];
-        this._colors[pointIndex * 4 + 3] = 255;
-      }
-    }
+  /**
+   * The buffers decoded points are copied into.
+   */
+  private _pointBuffers(): PointBuffers {
+    return {
+      positions: this._positions!,
+      intensities: this._intensities!,
+      classifications: this._classifications!,
+      colors: this._colors,
+      extraAttributes: this._extraAttributes,
+    };
   }
 
   /**
@@ -1258,14 +1188,27 @@ export class EptStreamingLoader {
     const dataView = new DataView(buffer);
 
     // Find dimension getters
-    const xGetter = this._parsedSchema.find(p => p.dimension.name === 'X')?.getter;
-    const yGetter = this._parsedSchema.find(p => p.dimension.name === 'Y')?.getter;
-    const zGetter = this._parsedSchema.find(p => p.dimension.name === 'Z')?.getter;
-    const intensityGetter = this._parsedSchema.find(p => p.dimension.name === 'Intensity')?.getter;
-    const classGetter = this._parsedSchema.find(p => p.dimension.name === 'Classification')?.getter;
-    const redGetter = this._hasColor ? this._parsedSchema.find(p => p.dimension.name === 'Red')?.getter : null;
-    const greenGetter = this._hasColor ? this._parsedSchema.find(p => p.dimension.name === 'Green')?.getter : null;
-    const blueGetter = this._hasColor ? this._parsedSchema.find(p => p.dimension.name === 'Blue')?.getter : null;
+    const xGetter = this._parsedSchema.find((p) => p.dimension.name === 'X')?.getter;
+    const yGetter = this._parsedSchema.find((p) => p.dimension.name === 'Y')?.getter;
+    const zGetter = this._parsedSchema.find((p) => p.dimension.name === 'Z')?.getter;
+    const intensityGetter = this._parsedSchema.find(
+      (p) => p.dimension.name === 'Intensity'
+    )?.getter;
+    const classGetter = this._parsedSchema.find(
+      (p) => p.dimension.name === 'Classification'
+    )?.getter;
+    const redGetter = this._hasColor
+      ? this._parsedSchema.find((p) => p.dimension.name === 'Red')?.getter
+      : null;
+    const greenGetter = this._hasColor
+      ? this._parsedSchema.find((p) => p.dimension.name === 'Green')?.getter
+      : null;
+    const blueGetter = this._hasColor
+      ? this._parsedSchema.find((p) => p.dimension.name === 'Blue')?.getter
+      : null;
+    // EPT colors can be 8-bit or 16-bit depending on schema
+    const is16BitColor =
+      this._parsedSchema.find((p) => p.dimension.name === 'Red')?.dimension.size === 2;
 
     if (!xGetter || !yGetter || !zGetter) {
       throw new Error('Missing required X, Y, Z dimensions in EPT schema');
@@ -1334,11 +1277,7 @@ export class EptStreamingLoader {
 
       // Color (if available)
       if (this._colors && redGetter && greenGetter && blueGetter) {
-        // EPT colors can be 8-bit or 16-bit depending on schema
-        const redDim = this._parsedSchema.find(p => p.dimension.name === 'Red')?.dimension;
-        const is16Bit = redDim?.size === 2;
-
-        if (is16Bit) {
+        if (is16BitColor) {
           this._colors[pointIndex * 4] = redGetter(dataView, byteOffset) >> 8;
           this._colors[pointIndex * 4 + 1] = greenGetter(dataView, byteOffset) >> 8;
           this._colors[pointIndex * 4 + 2] = blueGetter(dataView, byteOffset) >> 8;

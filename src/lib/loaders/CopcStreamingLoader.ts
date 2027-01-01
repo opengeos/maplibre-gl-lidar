@@ -1,12 +1,6 @@
 import { Copc, Hierarchy, Getter } from 'copc';
 import type { Copc as CopcType } from 'copc';
-import type { LazPerf } from 'laz-perf';
-import { getLazPerf } from './laz-perf';
 import proj4 from 'proj4';
-
-// Register common projected coordinate systems that might not have WKT in files
-// EPSG:2180 - ETRS89 / Poland CS92 (commonly used in Poland)
-proj4.defs('EPSG:2180', '+proj=tmerc +lat_0=0 +lon_0=19 +k=0.9993 +x_0=500000 +y_0=-5300000 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs +type=crs');
 import type {
   NodeKey,
   CachedNode,
@@ -18,8 +12,10 @@ import type {
 } from './streaming-types';
 import type { PointCloudData, ExtraPointAttributes, AttributeArray, PointNodeRange } from './types';
 import type { PointCloudBounds } from '../core/types';
-import { getExtraBytesArrayType, withNoData } from './extra-attributes';
-import { isGeographicWkt } from '../utils/helpers';
+import { clampLatLng, isGeographicWkt } from '../utils/helpers';
+import { attributeArrayLike, type PointBuffers, writeDecodedPoints } from './lazDecode';
+import { decodeLaz } from './lazDecodePool';
+import { getLazPerf } from './laz-perf';
 
 /**
  * Source type for streaming loader - can be URL, File, or ArrayBuffer
@@ -38,71 +34,6 @@ function createBufferGetter(buffer: ArrayBuffer): Getter {
     return new Uint8Array(uint8.subarray(begin, end));
   };
 }
-
-/**
- * Configuration for attribute storage types
- */
-interface AttributeConfig {
-  arrayType: 'float64' | 'float32' | 'uint32' | 'uint16' | 'uint8' | 'int32' | 'int16' | 'int8';
-}
-
-/**
- * Known LAS dimension configurations
- */
-const DIMENSION_CONFIGS: Record<string, AttributeConfig> = {
-  'GpsTime': { arrayType: 'float64' },
-  'ReturnNumber': { arrayType: 'uint8' },
-  'NumberOfReturns': { arrayType: 'uint8' },
-  'ScanDirectionFlag': { arrayType: 'uint8' },
-  'EdgeOfFlightLine': { arrayType: 'uint8' },
-  'ScanAngleRank': { arrayType: 'int8' },
-  'ScanAngle': { arrayType: 'float32' },
-  'UserData': { arrayType: 'uint8' },
-  'PointSourceId': { arrayType: 'uint16' },
-  'ScannerChannel': { arrayType: 'uint8' },
-  'Synthetic': { arrayType: 'uint8' },
-  'KeyPoint': { arrayType: 'uint8' },
-  'Withheld': { arrayType: 'uint8' },
-  'Overlap': { arrayType: 'uint8' },
-  'ClassFlags': { arrayType: 'uint8' },
-  'Nir': { arrayType: 'uint16' },
-  'NearInfrared': { arrayType: 'uint16' },
-};
-
-/**
- * Core dimensions that are handled separately
- */
-const CORE_DIMENSIONS = new Set([
-  'X', 'Y', 'Z',
-  'Intensity',
-  'Classification',
-  'Red', 'Green', 'Blue',
-]);
-
-/**
- * Creates a typed array of the appropriate type
- */
-function createAttributeArray(type: AttributeConfig['arrayType'], length: number): AttributeArray {
-  switch (type) {
-    case 'float64': return new Float64Array(length);
-    case 'float32': return new Float32Array(length);
-    case 'uint32': return new Uint32Array(length);
-    case 'uint16': return new Uint16Array(length);
-    case 'uint8': return new Uint8Array(length);
-    case 'int32': return new Int32Array(length);
-    case 'int16': return new Int16Array(length);
-    case 'int8': return new Int8Array(length);
-    default: return new Float32Array(length);
-  }
-}
-
-/**
- * Prevents 8bit double cast
- */
-function toUint8Color(value: number): number {
-  return value > 255 ? value >> 8 : value;
-}
-
 
 /**
  * Extracts the PROJCS section from a WKT string (handles COMPD_CS)
@@ -161,47 +92,6 @@ function getVerticalUnitConversionFactor(wkt: string): number {
 }
 
 /**
- * Clamps latitude and longitude values to valid WGS84 ranges.
- * Latitude is clamped to [-90, 90] and longitude to [-180, 180].
- * Logs a warning if clamping occurs.
- *
- * @param lng - Longitude value
- * @param lat - Latitude value
- * @param context - Context string for logging (e.g., "header bounds", "node bounds")
- * @returns Clamped [lng, lat] tuple
- */
-function clampLatLng(lng: number, lat: number, context: string = ''): [number, number] {
-  let clampedLng = lng;
-  let clampedLat = lat;
-  let wasClamped = false;
-
-  if (lat > 90) {
-    clampedLat = 90;
-    wasClamped = true;
-  } else if (lat < -90) {
-    clampedLat = -90;
-    wasClamped = true;
-  }
-
-  if (lng > 180) {
-    clampedLng = 180;
-    wasClamped = true;
-  } else if (lng < -180) {
-    clampedLng = -180;
-    wasClamped = true;
-  }
-
-  if (wasClamped) {
-    console.warn(
-      `COPC: Clamped transformed coordinates to valid WGS84 range${context ? ` (${context})` : ''}:`,
-      `[${lng.toFixed(6)}, ${lat.toFixed(6)}] -> [${clampedLng.toFixed(6)}, ${clampedLat.toFixed(6)}]`
-    );
-  }
-
-  return [clampedLng, clampedLat];
-}
-
-/**
  * Default options for streaming loader
  */
 const DEFAULT_OPTIONS: Required<StreamingLoaderOptions> = {
@@ -222,7 +112,6 @@ export class CopcStreamingLoader {
   private _originalSource: StreamingSource;
   private _source: string | Getter | null = null; // URL string or Getter for buffer
   private _copc: CopcType | null = null;
-  private _lazPerf: LazPerf | null = null;
   private _options: Required<StreamingLoaderOptions>;
 
   // Hierarchy cache - loaded on-demand per page
@@ -256,6 +145,8 @@ export class CopcStreamingLoader {
 
   // Coordinate transformation
   private _transformer: ((coord: [number, number]) => [number, number]) | null = null;
+  /** proj4 definition `_transformer` was built from, which the decoder builds its own from. */
+  private _projection: string | null = null;
   private _verticalUnitFactor: number = 1.0;
   private _needsTransform: boolean = false;
 
@@ -304,7 +195,7 @@ export class CopcStreamingLoader {
     spacing: number;
   }> {
     // Initialize LazPerf for decompression
-    this._lazPerf = await getLazPerf();
+    await getLazPerf();
 
     // Setup source - URL string or Getter for local files
     if (typeof this._originalSource === 'string') {
@@ -354,6 +245,7 @@ export class CopcStreamingLoader {
         const projConverter = proj4(wktToUse, 'EPSG:4326');
         this._transformer = (coord: [number, number]) =>
           projConverter.forward(coord) as [number, number];
+        this._projection = wktToUse;
         this._needsTransform = true;
         this._verticalUnitFactor = getVerticalUnitConversionFactor(this._copc.wkt);
       } catch (e) {
@@ -381,6 +273,7 @@ export class CopcStreamingLoader {
           const projConverter = proj4(detectedEPSG, 'EPSG:4326');
           this._transformer = (coord: [number, number]) =>
             projConverter.forward(coord) as [number, number];
+          this._projection = detectedEPSG;
           this._needsTransform = true;
         } catch (e) {
           console.warn(`Failed to setup coordinate transformation from ${detectedEPSG}:`, e);
@@ -1083,35 +976,32 @@ export class CopcStreamingLoader {
         pointDataLength: node.pointDataLength,
       };
 
-      const view = await Copc.loadPointDataView(
-        this._source!,
-        this._copc!,
-        hierarchyNode,
-        { lazPerf: this._lazPerf! }
-      );
+      const compressed = await Copc.loadCompressedPointDataBuffer(this._source!, hierarchyNode);
+      // Don't decode for a destroyed loader
+      if (this._destroyed) return;
+      const { header, eb } = this._copc!;
+      const decoded = await decodeLaz({
+        coordinateOrigin: this._coordinateOrigin,
+        projection: this._needsTransform && this._transformer ? this._projection : null,
+        verticalUnitFactor: this._verticalUnitFactor,
+        includeColors: this._colors !== null,
+        source: { kind: 'chunk', bytes: compressed, pointCount: node.pointCount, header, eb },
+        // Until detected, ask for every extra dimension
+        extraDimensions: this._dimensionsDetected ? Object.keys(this._extraAttributes) : null,
+      });
       // The buffers are released once destroy() has run.
       if (this._destroyed) return;
 
       // Detect dimensions on first node
       if (!this._dimensionsDetected) {
-        const allDimensions = Object.keys(view.dimensions || {});
-        for (const dimName of allDimensions) {
-          if (!CORE_DIMENSIONS.has(dimName)) {
-            this._availableDimensions.add(dimName);
-            const config = DIMENSION_CONFIGS[dimName] || {
-              arrayType: getExtraBytesArrayType(this._copc!.eb, dimName),
-            };
-            this._extraAttributes[dimName] = createAttributeArray(
-              config.arrayType,
-              this._options.pointBudget
-            );
-          }
+        for (const [dimName, values] of Object.entries(decoded.extraAttributes)) {
+          this._availableDimensions.add(dimName);
+          this._extraAttributes[dimName] = attributeArrayLike(values, this._options.pointBudget);
         }
         this._dimensionsDetected = true;
       }
 
-      // Extract point data into buffers (using pre-reserved startIndex)
-      await this._extractPointData(view, node, startIndex);
+      writeDecodedPoints(decoded, startIndex, this._pointBuffers());
 
       node.state = 'loaded';
       this._totalLoadedNodes++;
@@ -1141,82 +1031,16 @@ export class CopcStreamingLoader {
   }
 
   /**
-   * Extracts point data from a view into the buffers.
-   *
-   * @param view - Point data view from copc.js
-   * @param node - Node being loaded
-   * @param startIndex - Starting index in buffers
+   * The buffers decoded points are copied into.
    */
-  private async _extractPointData(
-    view: Awaited<ReturnType<typeof Copc.loadPointDataView>>,
-    node: CachedNode,
-    startIndex: number
-  ): Promise<void> {
-    const xGetter = view.getter('X');
-    const yGetter = view.getter('Y');
-    const zGetter = view.getter('Z');
-    const intensityGetter = view.getter('Intensity');
-    const classGetter = view.getter('Classification');
-    const redGetter = this._hasColor ? view.getter('Red') : null;
-    const greenGetter = this._hasColor ? view.getter('Green') : null;
-    const blueGetter = this._hasColor ? view.getter('Blue') : null;
-
-    // Build getters for extra dimensions
-    const extraGetters: Map<string, (i: number) => number> = new Map();
-    for (const dimName of this._availableDimensions) {
-      try {
-        const getter = view.getter(dimName);
-        if (getter) {
-          extraGetters.set(dimName, withNoData(getter, this._copc!.eb, dimName));
-        }
-      } catch {
-        // Dimension not available in this node
-      }
-    }
-
-    for (let i = 0; i < node.pointCount; i++) {
-      const pointIndex = startIndex + i;
-
-      const x = xGetter(i);
-      const y = yGetter(i);
-      const z = zGetter(i);
-
-      // Transform coordinates to WGS84 if needed
-      if (this._needsTransform && this._transformer) {
-        const [rawLng, rawLat] = this._transformer([x, y]);
-        // Clamp to valid WGS84 range (silently - no logging for individual points to avoid console spam)
-        const [lng, lat] = clampLatLng(rawLng, rawLat, '');
-        this._positions![pointIndex * 3] = lng - this._coordinateOrigin[0];
-        this._positions![pointIndex * 3 + 1] = lat - this._coordinateOrigin[1];
-        this._positions![pointIndex * 3 + 2] = z * this._verticalUnitFactor;
-      } else {
-        this._positions![pointIndex * 3] = x - this._coordinateOrigin[0];
-        this._positions![pointIndex * 3 + 1] = y - this._coordinateOrigin[1];
-        this._positions![pointIndex * 3 + 2] = z;
-      }
-
-      // Intensity (normalize to 0-1)
-      this._intensities![pointIndex] = intensityGetter(i) / 65535;
-
-      // Classification
-      this._classifications![pointIndex] = classGetter(i);
-
-      // Color (if available)
-      if (this._colors && redGetter && greenGetter && blueGetter) {
-        this._colors[pointIndex * 4] = toUint8Color(redGetter(i));
-        this._colors[pointIndex * 4 + 1] = toUint8Color(greenGetter(i));
-        this._colors[pointIndex * 4 + 2] = toUint8Color(blueGetter(i));
-        this._colors[pointIndex * 4 + 3] = 255;
-      }
-
-      // Extra attributes
-      for (const [dimName, getter] of extraGetters) {
-        const arr = this._extraAttributes[dimName];
-        if (arr) {
-          arr[pointIndex] = getter(i);
-        }
-      }
-    }
+  private _pointBuffers(): PointBuffers {
+    return {
+      positions: this._positions!,
+      intensities: this._intensities!,
+      classifications: this._classifications!,
+      colors: this._colors,
+      extraAttributes: this._extraAttributes,
+    };
   }
 
   /**

@@ -813,7 +813,7 @@ docker run -p 8080:80 maplibre-gl-lidar
 
 - [deck.gl](https://deck.gl/) - WebGL visualization layers
 - [copc.js](https://github.com/connormanning/copc.js) - COPC/LAS/LAZ parsing
-- [@loaders.gl/las](https://loaders.gl/modules/las/docs) - EPT LAZ parsing and LAS/LAZ fallback
+- [@loaders.gl/las](https://loaders.gl/modules/las/docs) - LAS/LAZ fallback
 - [laz-perf](https://github.com/hobu/laz-perf) - LAZ decompression
 - [proj4](http://proj4js.org/) - Coordinate transformation
 - [maplibre-gl](https://maplibre.org/) - Map rendering
