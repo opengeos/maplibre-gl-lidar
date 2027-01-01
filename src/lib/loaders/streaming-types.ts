@@ -51,6 +51,12 @@ export interface StreamingLoaderOptions {
    * @default 60
    */
   maxSubtreesPerViewport?: number;
+
+  /**
+   * Decode LAZ data in web workers. When false, decoding runs on the main thread.
+   * @default false
+   */
+  useWorkers?: boolean;
 }
 
 /**

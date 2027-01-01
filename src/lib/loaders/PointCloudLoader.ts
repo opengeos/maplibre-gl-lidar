@@ -8,12 +8,7 @@ import proj4 from 'proj4';
 import type { AttributeArray, ExtraPointAttributes, PointCloudData, PointNodeRange } from './types';
 import type { PointCloudBounds } from '../core/types';
 import { getExtraBytesArrayType, withNoData } from './extra-attributes';
-import {
-  CLASSIFICATION_FLAGS,
-  LEGACY_CLASSIFICATION_OFFSET,
-  parseLasHeader,
-  toSupportedLasVersion,
-} from './las-compat';
+import { createLasView, parseLasHeader, toSupportedLasVersion } from './las-compat';
 
 /**
  * Configuration for attribute storage types
@@ -363,7 +358,8 @@ export class PointCloudLoader {
     const uint8 = new Uint8Array(buffer);
 
     // Parse header
-    const { header, skippedFields, plainClassification } = parseLasHeader(uint8);
+    const lasHeader = parseLasHeader(uint8);
+    const { header, skippedFields } = lasHeader;
 
     // Check if file is compressed (LAZ)
     const isCompressed = isLazCompressed(uint8, header.generatingSoftware);
@@ -428,7 +424,7 @@ export class PointCloudLoader {
 
     // Create view - it needs header info and the point data buffer, plus the
     // Extra Bytes definitions
-    const view = Las.View.create(pointData, header, [...skippedFields, ...extraBytes]);
+    const view = createLasView(pointData, lasHeader, extraBytes);
 
     // Calculate bounds from the points, since some files have wrong header bounds
     const extent = getPointExtent(view) ?? header;
@@ -488,9 +484,7 @@ export class PointCloudLoader {
     const yGetter = view.getter('Y');
     const zGetter = view.getter('Z');
     const intensityGetter = view.getter('Intensity');
-    const classGetter = plainClassification
-      ? (i: number) => pointData[i * header.pointDataRecordLength + LEGACY_CLASSIFICATION_OFFSET]
-      : view.getter('Classification');
+    const classGetter = view.getter('Classification');
     const redGetter = hasColor ? view.getter('Red') : null;
     const greenGetter = hasColor ? view.getter('Green') : null;
     const blueGetter = hasColor ? view.getter('Blue') : null;
@@ -507,9 +501,6 @@ export class PointCloudLoader {
     const extraAttributes: ExtraPointAttributes = {};
     const extraGetters: Map<string, (index: number) => number> = new Map();
     for (const dimName of Object.keys(view.dimensions || {})) {
-      // Skip flags read from a byte that has none, but keep stored attributes with those names
-      const isStored = extraBytes.some((eb) => eb.name === dimName);
-      if (plainClassification && CLASSIFICATION_FLAGS.has(dimName) && !isStored) continue;
       if (!CORE_DIMENSIONS.has(dimName)) {
         const config = DIMENSION_CONFIGS[dimName] || {
           arrayType: getExtraBytesArrayType(extraBytes, dimName),

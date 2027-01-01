@@ -11,6 +11,30 @@ export function clamp(value: number, min: number, max: number): number {
 }
 
 /**
+ * Clamps latitude and longitude values to valid WGS84 ranges.
+ * Latitude is clamped to [-90, 90] and longitude to [-180, 180].
+ * Logs a warning if clamping occurs and a context is given.
+ *
+ * @param lng - Longitude value
+ * @param lat - Latitude value
+ * @param context - Context string for logging, empty to clamp silently
+ * @returns Clamped [lng, lat] tuple
+ */
+export function clampLatLng(lng: number, lat: number, context: string = ''): [number, number] {
+  const clampedLng = clamp(lng, -180, 180);
+  const clampedLat = clamp(lat, -90, 90);
+
+  if (context && !(Object.is(clampedLng, lng) && Object.is(clampedLat, lat))) {
+    console.warn(
+      `Clamped transformed coordinates to valid WGS84 range (${context}):`,
+      `[${lng.toFixed(6)}, ${lat.toFixed(6)}] -> [${clampedLng.toFixed(6)}, ${clampedLat.toFixed(6)}]`
+    );
+  }
+
+  return [clampedLng, clampedLat];
+}
+
+/**
  * Formats a numeric value with appropriate decimal places based on step size.
  *
  * @param value - The value to format

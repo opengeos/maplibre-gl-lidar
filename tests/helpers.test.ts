@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
   clamp,
+  clampLatLng,
   formatNumericValue,
   generateId,
   classNames,
@@ -123,5 +124,20 @@ describe('getFilename', () => {
 
   it('should handle simple filenames', () => {
     expect(getFilename('file.laz')).toBe('file.laz');
+  });
+});
+
+describe('clampLatLng', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('warns about clamped coordinates, but not ones that failed to transform', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    expect(clampLatLng(NaN, NaN, 'node bounds')).toEqual([NaN, NaN]);
+    expect(warn).not.toHaveBeenCalled();
+    expect(clampLatLng(181, -91, 'node bounds')).toEqual([180, -90]);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });
