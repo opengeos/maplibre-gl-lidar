@@ -285,6 +285,7 @@ interface LidarControlOptions {
   streamingPointBudget?: number; // Max points for streaming (default: 5000000)
   streamingMaxConcurrentRequests?: number; // Concurrent node requests (default: 4)
   streamingViewportDebounceMs?: number; // Viewport change debounce (default: 150)
+  streamingUseWorkers?: boolean; // Decode LAZ in web workers (default: false)
 
   // Rendering
   terrainSourceId?: string; // Existing raster-dem source to use for terrain (default: adds AWS Terrain Tiles)
@@ -601,6 +602,8 @@ control.loadPointCloud(url, { loadingMode: "dynamic" }); // Force streaming
 - `'full'` - Load entire point cloud upfront, better for small files
 
 **Note:** Non-COPC files (regular LAS/LAZ) always use full loading mode since they don't have the octree structure required for streaming.
+
+**Web workers:** With `streamingUseWorkers: true`, streamed COPC and EPT LAZ data is decoded in a pool of web workers, falling back to the main thread if they can't start. The workers are inlined in the published package, so they need no bundler setup, but a Content Security Policy must allow `worker-src blob:`.
 
 **Full detail for an area:** `loadRegion` loads every octree node intersecting a bounding box, at every depth, and pins it so viewport streaming never evicts it. The area is then held at the data's full density whatever the zoom, which suits annotation or measurement. It also works while streaming is paused (see `pauseStreaming`), since it only appends points; when streaming is running and the area does not fit in the point budget, nodes outside it are evicted first.
 

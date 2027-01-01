@@ -99,6 +99,7 @@ const DEFAULT_OPTIONS: Required<StreamingLoaderOptions> = {
   minDetailZoom: 10,
   maxOctreeDepth: 20,
   maxSubtreesPerViewport: 60,
+  useWorkers: false,
 };
 
 /**
@@ -160,7 +161,7 @@ export class EptStreamingLoader {
 
   // Coordinate transformation
   private _transformer: ((coord: [number, number]) => [number, number]) | null = null;
-  /** proj4 definition `_transformer` was built from, which the decoder builds its own from. */
+  /** proj4 definition `_transformer` was built from, for decode workers to build their own. */
   private _projection: string | null = null;
   private _verticalUnitFactor: number = 1.0;
   private _needsTransform: boolean = false;
@@ -1115,26 +1116,29 @@ export class EptStreamingLoader {
   }
 
   /**
-   * Decodes a LAZ node.
+   * Decodes a LAZ node, in a worker when enabled and possible.
    *
    * @param buffer - The LAZ file's bytes
    * @param node - Node being loaded
    * @returns The decoded points
    */
   private async _decodeLazNode(buffer: ArrayBuffer, node: EptCachedNode): Promise<PointBuffers> {
-    const decoded = await decodeLaz({
-      projection: this._needsTransform && this._transformer ? this._projection : null,
-      coordinateOrigin: this._coordinateOrigin,
-      verticalUnitFactor: this._verticalUnitFactor,
-      includeColors: this._colors !== null,
-      source: { kind: 'file', bytes: new Uint8Array(buffer) },
-      // Until detected, ask for every extra dimension the EPT schema lists
-      extraDimensions: this._dimensionsDetected
-        ? Object.keys(this._extraAttributes)
-        : (this._metadata?.schema ?? [])
-            .map((dim) => dim.name)
-            .filter((name) => !CORE_DIMENSIONS.has(name)),
-    });
+    const decoded = await decodeLaz(
+      {
+        projection: this._needsTransform && this._transformer ? this._projection : null,
+        coordinateOrigin: this._coordinateOrigin,
+        verticalUnitFactor: this._verticalUnitFactor,
+        includeColors: this._colors !== null,
+        source: { kind: 'file', bytes: new Uint8Array(buffer) },
+        // Until detected, ask for every extra dimension the EPT schema lists
+        extraDimensions: this._dimensionsDetected
+          ? Object.keys(this._extraAttributes)
+          : (this._metadata?.schema ?? [])
+              .map((dim) => dim.name)
+              .filter((name) => !CORE_DIMENSIONS.has(name)),
+      },
+      this._options.useWorkers
+    );
     if (this._destroyed) {
       throw new Error(`Destroyed while decoding EPT node ${node.key}`);
     }

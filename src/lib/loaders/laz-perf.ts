@@ -5,6 +5,14 @@ import lazPerfWasmUrl from 'laz-perf/lib/web/laz-perf.wasm?url';
 let lazPerfInstance: Promise<LazPerf> | null = null;
 
 /**
+ * The laz-perf wasm URL resolved against the page, for decode workers: a worker started from
+ * a blob URL can't resolve a relative URL itself.
+ */
+export function resolvedLazPerfWasmUrl(): string {
+  return new URL(lazPerfWasmUrl, document.baseURI).href;
+}
+
+/**
  * Returns the shared laz-perf instance used for decompression.
  *
  * The wasm file comes from the installed laz-perf package, so it always

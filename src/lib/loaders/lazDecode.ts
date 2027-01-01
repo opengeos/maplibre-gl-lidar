@@ -166,6 +166,26 @@ export interface PointView {
   extraBytes?: Las.ExtraBytes[];
 }
 
+/** The first message to a worker. */
+export interface StartMessage {
+  /** Absolute URL of the laz-perf wasm */
+  wasmUrl: string;
+}
+
+/** Sent once the worker is ready to decode, or with an error if it can't. */
+export interface StartReply {
+  error?: string;
+}
+
+export interface DecodeMessage {
+  id: number;
+  request: DecodeRequest;
+}
+
+/** A failed decode hands its bytes back, so they can be decoded on the main thread. */
+export type DecodeReply =
+  { id: number; decoded: PointBuffers } | { id: number; error: string; bytes: Uint8Array };
+
 const transforms = new Map<string, (coord: [number, number]) => [number, number]>();
 
 function getTransform(projection: string): (coord: [number, number]) => [number, number] {
@@ -228,10 +248,11 @@ async function createFileView(source: LazFileSource, lazPerf: LazPerf): Promise<
 }
 
 /**
- * Decompresses LAZ point data and converts it to the layout of a loader's buffers.
+ * Decompresses LAZ point data and converts it to the layout of a loader's buffers. Runs in a
+ * web worker, or on the main thread when workers are unavailable.
  *
  * @param request - What to decode
- * @param lazPerf - The laz-perf instance to decompress with
+ * @param lazPerf - The laz-perf instance of the current thread
  */
 export async function decodeLazPoints(
   request: DecodeRequest,
@@ -348,6 +369,20 @@ function hasTwoByteColor(
     }
   }
   return false;
+}
+
+/**
+ * The buffers holding decoded points, so they can be transferred rather than copied.
+ */
+export function decodedTransferables(decoded: PointBuffers): ArrayBuffer[] {
+  const arrays = [
+    decoded.positions,
+    decoded.intensities,
+    decoded.classifications,
+    ...(decoded.colors ? [decoded.colors] : []),
+    ...Object.values(decoded.extraAttributes),
+  ];
+  return arrays.map((array) => array.buffer as ArrayBuffer);
 }
 
 /**

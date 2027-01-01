@@ -13,8 +13,13 @@ import type {
 import type { PointCloudData, ExtraPointAttributes, AttributeArray, PointNodeRange } from './types';
 import type { PointCloudBounds } from '../core/types';
 import { clampLatLng, isGeographicWkt } from '../utils/helpers';
-import { attributeArrayLike, type PointBuffers, writeDecodedPoints } from './lazDecode';
-import { decodeLaz } from './lazDecodePool';
+import {
+  attributeArrayLike,
+  type DecodeRequest,
+  type PointBuffers,
+  writeDecodedPoints,
+} from './lazDecode';
+import { decodeLaz, WorkerLostError } from './lazDecodePool';
 import { getLazPerf } from './laz-perf';
 
 /**
@@ -101,6 +106,7 @@ const DEFAULT_OPTIONS: Required<StreamingLoaderOptions> = {
   minDetailZoom: 10,
   maxOctreeDepth: 20,
   maxSubtreesPerViewport: 60, // Not used by COPC, but required by interface
+  useWorkers: false,
 };
 
 /**
@@ -145,7 +151,7 @@ export class CopcStreamingLoader {
 
   // Coordinate transformation
   private _transformer: ((coord: [number, number]) => [number, number]) | null = null;
-  /** proj4 definition `_transformer` was built from, which the decoder builds its own from. */
+  /** proj4 definition `_transformer` was built from, for decode workers to build their own. */
   private _projection: string | null = null;
   private _verticalUnitFactor: number = 1.0;
   private _needsTransform: boolean = false;
@@ -980,7 +986,7 @@ export class CopcStreamingLoader {
       // Don't decode for a destroyed loader
       if (this._destroyed) return;
       const { header, eb } = this._copc!;
-      const decoded = await decodeLaz({
+      const request: DecodeRequest = {
         coordinateOrigin: this._coordinateOrigin,
         projection: this._needsTransform && this._transformer ? this._projection : null,
         verticalUnitFactor: this._verticalUnitFactor,
@@ -988,7 +994,17 @@ export class CopcStreamingLoader {
         source: { kind: 'chunk', bytes: compressed, pointCount: node.pointCount, header, eb },
         // Until detected, ask for every extra dimension
         extraDimensions: this._dimensionsDetected ? Object.keys(this._extraAttributes) : null,
-      });
+      };
+      let decoded: PointBuffers;
+      try {
+        decoded = await decodeLaz(request, this._options.useWorkers);
+      } catch (error) {
+        if (!(error instanceof WorkerLostError) || this._destroyed) throw error;
+        // The bytes were lost with the worker, so download them again
+        const bytes = await Copc.loadCompressedPointDataBuffer(this._source!, hierarchyNode);
+        if (this._destroyed) return;
+        decoded = await decodeLaz({ ...request, source: { ...request.source, bytes } }, false);
+      }
       // The buffers are released once destroy() has run.
       if (this._destroyed) return;
 

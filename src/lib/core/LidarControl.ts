@@ -98,6 +98,7 @@ const DEFAULT_OPTIONS: Required<
   streamingPointBudget: 5_000_000,
   streamingMaxConcurrentRequests: 4,
   streamingViewportDebounceMs: 150,
+  streamingUseWorkers: false,
   terrainEnabled: false,
   terrainExaggeration: 1.0,
   terrainSourceId: undefined, // Add AWS Terrain Tiles source
@@ -1081,6 +1082,7 @@ export class LidarControl implements IControl {
           options?.viewportDebounceMs ?? this._options.streamingViewportDebounceMs,
         minDetailZoom: options?.minDetailZoom ?? 10,
         maxOctreeDepth: options?.maxOctreeDepth ?? 20,
+        useWorkers: options?.useWorkers ?? this._options.streamingUseWorkers,
       });
 
       // Initialize - reads header and root hierarchy
@@ -1443,6 +1445,7 @@ export class LidarControl implements IControl {
       pointBudget,
       maxConcurrentRequests: this._options.streamingMaxConcurrentRequests,
       viewportDebounceMs: this._options.streamingViewportDebounceMs,
+      useWorkers: this._options.streamingUseWorkers,
     };
     const loader =
       tile.type === 'ept'
@@ -1642,6 +1645,7 @@ export class LidarControl implements IControl {
           options?.viewportDebounceMs ?? this._options.streamingViewportDebounceMs,
         minDetailZoom: options?.minDetailZoom ?? 10,
         maxOctreeDepth: options?.maxOctreeDepth ?? 20,
+        useWorkers: options?.useWorkers ?? this._options.streamingUseWorkers,
       });
 
       // Initialize - reads ept.json metadata

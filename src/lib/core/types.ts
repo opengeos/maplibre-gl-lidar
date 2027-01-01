@@ -359,6 +359,12 @@ export interface LidarControlOptions {
   streamingViewportDebounceMs?: number;
 
   /**
+   * Decode streamed LAZ data in web workers. When false, decoding runs on the main thread.
+   * @default false
+   */
+  streamingUseWorkers?: boolean;
+
+  /**
    * Sample point clouds offered as a "Load sample data" dropdown above the
    * URL input; picking one fills the input. Omit or leave empty to hide the
    * dropdown, so the input stays clean for the user's own URLs.
