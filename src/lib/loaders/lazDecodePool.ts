@@ -78,7 +78,12 @@ async function addWorker(
   workerModule: Promise<WorkerModule>
 ): Promise<void> {
   try {
-    target.push(toPooledWorker(await startWorker(await workerModule)));
+    const worker = await startWorker(await workerModule);
+    if (target === pool) {
+      target.push(toPooledWorker(worker));
+    } else {
+      worker.terminate();
+    }
   } catch (error) {
     console.warn('Failed to start a LAZ decode worker:', error);
   }

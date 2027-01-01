@@ -280,10 +280,10 @@ export function viewToPointBuffers(view: PointView, request: DecodeRequest): Poi
   for (const name of extraNames) {
     const source = name in view.dimensions ? name : PDAL_DIMENSIONS[name];
     if (source in view.dimensions) {
-      const arr = createAttributeArray(
-        DIMENSION_CONFIGS[source]?.arrayType ?? getExtraBytesArrayType(extraBytes, source),
-        pointCount
-      );
+      const arrayType = extraBytes.some((eb) => eb.name === source)
+        ? getExtraBytesArrayType(extraBytes, source)
+        : (DIMENSION_CONFIGS[source]?.arrayType ?? 'float32');
+      const arr = createAttributeArray(arrayType, pointCount);
       extraAttributes[name] = arr;
       extraGetters.push([arr, withNoData(view.getter(source), extraBytes, source)]);
     }

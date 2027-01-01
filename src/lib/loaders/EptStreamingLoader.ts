@@ -22,11 +22,12 @@ import {
   attributeArrayLike,
   CORE_DIMENSIONS,
   createAttributeArray,
+  type DecodeRequest,
   DIMENSION_CONFIGS,
   type PointBuffers,
   writeDecodedPoints,
 } from './lazDecode';
-import { decodeLaz } from './lazDecodePool';
+import { decodeLaz, WorkerLostError } from './lazDecodePool';
 
 /**
  * Extracts the PROJCS section from a WKT string (handles COMPD_CS)
@@ -1107,7 +1108,7 @@ export class EptStreamingLoader {
    * @param signal - Aborts the download
    * @returns The file's bytes
    */
-  private async _fetchNodeData(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
+  private async _fetchNodeData(url: string, signal?: AbortSignal): Promise<ArrayBuffer> {
     const response = await fetch(url, { signal });
     if (!response.ok) {
       throw new Error(`Failed to fetch node data: ${response.status}`);
@@ -1123,22 +1124,29 @@ export class EptStreamingLoader {
    * @returns The decoded points
    */
   private async _decodeLazNode(buffer: ArrayBuffer, node: EptCachedNode): Promise<PointBuffers> {
-    const decoded = await decodeLaz(
-      {
-        projection: this._needsTransform && this._transformer ? this._projection : null,
-        coordinateOrigin: this._coordinateOrigin,
-        verticalUnitFactor: this._verticalUnitFactor,
-        includeColors: this._colors !== null,
-        source: { kind: 'file', bytes: new Uint8Array(buffer) },
-        // Until detected, ask for every extra dimension the EPT schema lists
-        extraDimensions: this._dimensionsDetected
-          ? Object.keys(this._extraAttributes)
-          : (this._metadata?.schema ?? [])
-              .map((dim) => dim.name)
-              .filter((name) => !CORE_DIMENSIONS.has(name)),
-      },
-      this._options.useWorkers
-    );
+    const request: DecodeRequest = {
+      projection: this._needsTransform && this._transformer ? this._projection : null,
+      coordinateOrigin: this._coordinateOrigin,
+      verticalUnitFactor: this._verticalUnitFactor,
+      includeColors: this._colors !== null,
+      source: { kind: 'file', bytes: new Uint8Array(buffer) },
+      // Until detected, ask for every extra dimension the EPT schema lists
+      extraDimensions: this._dimensionsDetected
+        ? Object.keys(this._extraAttributes)
+        : (this._metadata?.schema ?? [])
+            .map((dim) => dim.name)
+            .filter((name) => !CORE_DIMENSIONS.has(name)),
+    };
+    let decoded: PointBuffers;
+    try {
+      decoded = await decodeLaz(request, this._options.useWorkers);
+    } catch (error) {
+      if (!(error instanceof WorkerLostError) || this._destroyed) throw error;
+      // The bytes were lost with the worker, so download them again
+      const bytes = new Uint8Array(await this._fetchNodeData(this._getDataUrl(node.key)));
+      if (this._destroyed) throw error;
+      decoded = await decodeLaz({ ...request, source: { kind: 'file', bytes } }, false);
+    }
     if (this._destroyed) {
       throw new Error(`Destroyed while decoding EPT node ${node.key}`);
     }
